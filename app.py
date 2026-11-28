@@ -15,6 +15,7 @@ import json
 import os
 import re
 import uuid
+from threading import Lock
 
 try:
     import psycopg
@@ -87,9 +88,11 @@ SUBGASTOS_EFECTIVO_PATH = DATA_DIR / "subgastos_efectivo.csv"
 ENV_PATH = BASE_DIR / ".env"
 LINK_PATH = BASE_DIR / "link.txt"
 DB_LISTA = False
+LOCK_DEVOLUCIONES_CSV = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
+    "ticket_gasto_devuelto",
 ]
 AUTOMATIZACION_COLUMNAS = [
     "tipo",
@@ -353,6 +356,7 @@ def asegurar_db():
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_movimiento TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_fijo TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS grupo_segmentacion TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_gasto_devuelto TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE subgastos_efectivo ADD COLUMN IF NOT EXISTS fecha TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS modalidad TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS cuotas_total INTEGER NOT NULL DEFAULT 1")
@@ -502,7 +506,7 @@ def leer_movimientos():
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute(
-                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion FROM movimientos ORDER BY id"
+                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto FROM movimientos ORDER BY id"
                 )
                 movimientos = []
                 for indice, fila in enumerate(cursor.fetchall()):
@@ -575,8 +579,8 @@ def escribir_movimientos(movimientos):
                 cursor.execute("TRUNCATE movimientos RESTART IDENTITY")
                 cursor.executemany(
                     """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -591,6 +595,7 @@ def escribir_movimientos(movimientos):
                             movimiento.get("ticket_movimiento", ""),
                             movimiento.get("ticket_fijo", ""),
                             movimiento.get("grupo_segmentacion", ""),
+                            movimiento.get("ticket_gasto_devuelto", ""),
                         )
                         for movimiento in movimientos
                     ],
@@ -614,8 +619,8 @@ def guardar_movimiento(movimiento):
             with conexion.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         movimiento.get("fecha", ""),
@@ -629,6 +634,7 @@ def guardar_movimiento(movimiento):
                         movimiento.get("ticket_movimiento", ""),
                         movimiento.get("ticket_fijo", ""),
                         movimiento.get("grupo_segmentacion", ""),
+                        movimiento.get("ticket_gasto_devuelto", ""),
                     ),
                 )
         return movimiento["ticket_movimiento"]
@@ -2287,13 +2293,13 @@ def guardar_cambio_registro_fijo(movimientos, automatizaciones, movimiento_id, a
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute("LOCK TABLE movimientos, automatizaciones IN EXCLUSIVE MODE")
-                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
+                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
                 fila_mov = cursor.fetchone()
                 cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
                 fila_fijo = cursor.fetchone()
                 def coincide(fila, original, campos):
                     return fila and all((fila.get(campo) or "") == (original.get(campo) or "") for campo in campos)
-                if not coincide(fila_mov, original_movimiento, ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda", "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion")) or not coincide(fila_fijo, original_fijo, ("tipo", "categoria", "descripcion", "monto", "ticket_fijo", "segmentacion")):
+                if not coincide(fila_mov, original_movimiento, tuple(COLUMNAS)) or not coincide(fila_fijo, original_fijo, ("tipo", "categoria", "descripcion", "monto", "ticket_fijo", "segmentacion")):
                     raise ValueError("El registro cambió mientras lo editabas. Vuelve a abrirlo.")
 
                 def valores_movimiento(item):
@@ -3332,6 +3338,126 @@ def agregar_sueldo():
     return redirect(url_for("index"))
 
 
+def es_devolucion(movimiento):
+    return (
+        movimiento.get("tipo") == "Ingreso"
+        and movimiento.get("categoria", "").strip().casefold() in {"devolución", "devolucion"}
+    )
+
+
+def devoluciones_del_gasto(gasto, movimientos):
+    ticket = gasto.get("ticket_movimiento")
+    return [
+        item for item in movimientos
+        if ticket and item.get("ticket_gasto_devuelto") == ticket and es_devolucion(item)
+    ]
+
+
+def devolucion_aplicable(gasto, devolucion, movimientos):
+    fecha_gasto = fecha_movimiento(gasto["fecha"])
+    fecha_devolucion = fecha_movimiento(devolucion["fecha"])
+    disponible = gasto["monto"] - sum(
+        item["monto"] for item in devoluciones_del_gasto(gasto, movimientos)
+        if item is not devolucion
+    )
+    return (
+        gasto.get("tipo") == "Gasto"
+        and es_devolucion(devolucion)
+        and fecha_gasto and fecha_devolucion
+        and fecha_gasto <= fecha_devolucion <= fecha_hoy_chile()
+        and 0 < devolucion["monto"] <= disponible
+    )
+
+
+@app.post("/editar/<int:movimiento_id>/devolucion")
+@invalida_lecturas
+def registrar_devolucion(movimiento_id):
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("LOCK TABLE movimientos IN EXCLUSIVE MODE")
+            return aplicar_devolucion(movimiento_id, cursor)
+    with LOCK_DEVOLUCIONES_CSV:
+        return aplicar_devolucion(movimiento_id)
+
+
+def aplicar_devolucion(movimiento_id, cursor=None):
+    movimientos = leer_movimientos()
+    if movimiento_id >= len(movimientos):
+        return Response("No se encontró el gasto.", status=404)
+    gasto = movimientos[movimiento_id]
+    clave = request.form.get("operacion", "")
+    if not request.form.get("devolucion_existente") and re.fullmatch(r"[0-9a-f]{32}", clave):
+        if any(item.get("ticket_movimiento") == clave for item in devoluciones_del_gasto(gasto, movimientos)):
+            return redirect(url_for("editar", movimiento_id=movimiento_id))
+    huella = huella_gasto_devolucion(gasto)
+    if request.form.get("gasto") != huella or gasto["tipo"] != "Gasto":
+        return Response("El gasto cambió. Vuelve a abrirlo antes de registrar la devolución.", status=409)
+
+    destino = url_for("editar", movimiento_id=movimiento_id, **{
+        campo: request.form[campo] for campo in ("volver_ciclo", "volver_q", "volver_tipo")
+        if request.form.get(campo)
+    })
+    ticket = gasto.get("ticket_movimiento") or uuid.uuid4().hex
+    opcion = request.form.get("devolucion_existente", "")
+    if opcion:
+        matches = [item for item in movimientos if huella_gasto_devolucion(item) == opcion]
+        if len(matches) != 1 or matches[0].get("ticket_gasto_devuelto"):
+            return Response("La devolución ya está vinculada o cambió. Vuelve a abrir el gasto.", status=409)
+        devolucion = matches[0]
+    else:
+        monto = request.form.get("monto", "").strip()
+        if not re.fullmatch(r"[0-9]{1,15}", monto):
+            return Response("Ingresa un monto válido en pesos enteros.", status=400)
+        if not re.fullmatch(r"[0-9a-f]{32}", clave):
+            return Response("Vuelve a abrir el gasto para registrar la devolución.", status=400)
+        if any(item.get("ticket_movimiento") == clave for item in movimientos):
+            return Response("La operación ya se usó. Vuelve a abrir el gasto.", status=409)
+        devolucion = {
+            "tipo": "Ingreso",
+            "categoria": "Devolución",
+            "fecha": request.form.get("fecha", ""),
+            "monto": int(monto),
+            "descripcion": request.form.get("descripcion", "").strip() or f"Devolución · {gasto['descripcion'] or gasto['categoria']}",
+            "ticket_movimiento": clave,
+        }
+
+    if not devolucion_aplicable(gasto, devolucion, movimientos):
+        return Response("La devolución debe estar dentro del saldo pendiente y entre la fecha de compra y hoy.", status=400)
+    gasto["ticket_movimiento"] = ticket
+    devolucion["ticket_gasto_devuelto"] = ticket
+    if cursor is None:
+        if not opcion:
+            movimientos.append(devolucion)
+        escribir_movimientos(movimientos)
+    else:
+        cursor.execute("SELECT id FROM movimientos ORDER BY id")
+        ids = [item["id"] for item in cursor.fetchall()]
+        cursor.execute("UPDATE movimientos SET ticket_movimiento = %s WHERE id = %s", (ticket, ids[movimiento_id]))
+        if opcion:
+            cursor.execute(
+                "UPDATE movimientos SET ticket_gasto_devuelto = %s WHERE id = %s",
+                (ticket, ids[devolucion["id"]]),
+            )
+        else:
+            cursor.execute(
+                """INSERT INTO movimientos
+                    (fecha, tipo, categoria, descripcion, monto, ticket_movimiento, ticket_gasto_devuelto)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                tuple(devolucion[campo] for campo in (
+                    "fecha", "tipo", "categoria", "descripcion", "monto",
+                    "ticket_movimiento", "ticket_gasto_devuelto",
+                )),
+            )
+    return redirect(destino)
+
+
+def huella_gasto_devolucion(movimiento):
+    campos = ("id", "ticket_movimiento", "fecha", "tipo", "categoria", "descripcion", "monto")
+    datos = json.dumps([movimiento.get(campo) for campo in campos], ensure_ascii=False)
+    return hashlib.sha256(datos.encode()).hexdigest()
+
+
 @app.route("/editar/<int:movimiento_id>", methods=["GET", "POST"])
 def editar(movimiento_id):
     volver_ciclo = request.values.get("volver_ciclo", "").strip()
@@ -3378,8 +3504,18 @@ def editar(movimiento_id):
             "ticket_deuda": movimiento.get("ticket_deuda", ""),
             "origen_deuda": movimiento.get("origen_deuda", ""),
                 "ticket_fijo": movimiento.get("ticket_fijo", ""),
-                "grupo_segmentacion": movimiento.get("grupo_segmentacion", ""),
+            "grupo_segmentacion": movimiento.get("grupo_segmentacion", ""),
+            "ticket_gasto_devuelto": movimiento.get("ticket_gasto_devuelto", ""),
         }
+        actualizado = movimientos[movimiento_id]
+        vinculadas = devoluciones_del_gasto(movimiento_anterior, movimientos)
+        if vinculadas and any(not devolucion_aplicable(actualizado, item, movimientos) for item in vinculadas):
+            return Response("El cambio dejaría devoluciones fuera de la fecha o monto de la compra.", status=400)
+        ticket_gasto = actualizado["ticket_gasto_devuelto"]
+        if ticket_gasto:
+            gasto = next((item for item in movimientos if item.get("ticket_movimiento") == ticket_gasto), None)
+            if not gasto or not devolucion_aplicable(gasto, actualizado, movimientos):
+                return Response("El cambio no es compatible con el gasto vinculado.", status=400)
         subgastos = subgastos_desde_formulario(movimientos[movimiento_id]["fecha"])
         if sum(item["monto"] for item in subgastos) > movimientos[movimiento_id]["monto"]:
             return Response("Los subgastos no pueden superar el monto del gasto.", status=400)
@@ -3391,8 +3527,26 @@ def editar(movimiento_id):
         actualizar_automatizaciones_por_movimiento(movimiento_anterior, movimientos)
         return redirect(volver_a)
 
+    devoluciones = devoluciones_del_gasto(movimiento, movimientos)
+    devoluciones_disponibles = [
+        (huella_gasto_devolucion(item), item) for item in movimientos
+        if not item.get("ticket_gasto_devuelto") and devolucion_aplicable(movimiento, item, movimientos)
+    ] if movimiento["tipo"] == "Gasto" else []
+    gasto_original = next((
+        item for item in movimientos
+        if movimiento.get("ticket_gasto_devuelto")
+        and item.get("ticket_movimiento") == movimiento["ticket_gasto_devuelto"]
+    ), None)
+
     return render_template(
         "agregar.html",
+        devoluciones=devoluciones,
+        devoluciones_disponibles=devoluciones_disponibles,
+        monto_devuelto=sum(item["monto"] for item in devoluciones),
+        huella_devolucion=huella_gasto_devolucion(movimiento),
+        operacion_devolucion=uuid.uuid4().hex,
+        gasto_original=gasto_original,
+        fecha_devolucion=fecha_hoy_chile().isoformat(),
         titulo="Editar movimiento",
         tipo=None,
         movimiento=movimiento,
@@ -3427,6 +3581,8 @@ def eliminar(movimiento_id):
     movimientos = leer_movimientos()
     if 0 <= movimiento_id < len(movimientos):
         movimiento_eliminado = movimientos.pop(movimiento_id)
+        for devolucion in devoluciones_del_gasto(movimiento_eliminado, movimientos):
+            devolucion["ticket_gasto_devuelto"] = ""
         if movimiento_eliminado.get("ticket_movimiento"):
             escribir_subgastos_movimiento(movimiento_eliminado["ticket_movimiento"], [])
         escribir_movimientos(movimientos)
@@ -3868,7 +4024,7 @@ def editar_automatizacion(automatizacion_id):
 
 
 def firma_registro_fijo(movimiento):
-    campos = [movimiento.get(nombre, "") for nombre in ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda", "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion")]
+    campos = [movimiento.get(nombre, "") for nombre in COLUMNAS]
     return hashlib.sha256(json.dumps(campos, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -3919,6 +4075,8 @@ def editar_registro_fijo(automatizacion_id, movimiento_id):
     if request.method == "POST":
         if request.form.get("firma") != firma_registro_fijo(movimiento):
             return Response("Este registro cambió. Vuelve a abrirlo antes de guardar.", status=409)
+        if devoluciones_del_gasto(movimiento, movimientos):
+            return Response("Edita este gasto desde Resumen para conservar sus devoluciones vinculadas.", status=409)
         original_fijo = fijo.copy()
         original_movimiento = movimiento.copy()
         nuevos_fijos = []
