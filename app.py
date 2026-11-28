@@ -2710,6 +2710,7 @@ def calcular_dashboard(filtrar_periodo=False):
         "deudas_lista": deudas_lista,
         "ahorros_lista": ahorros_lista,
         "ingresos": ingresos,
+        "total_devoluciones": sum(item["monto"] for item in ingresos_lista if es_devolucion(item)),
         "gastos": gastos,
         "deuda": deuda,
         "ahorros": ahorros,
@@ -3546,6 +3547,7 @@ def editar(movimiento_id):
         huella_devolucion=huella_gasto_devolucion(movimiento),
         operacion_devolucion=uuid.uuid4().hex,
         gasto_original=gasto_original,
+        es_abono_devolucion=es_devolucion(movimiento),
         fecha_devolucion=fecha_hoy_chile().isoformat(),
         titulo="Editar movimiento",
         tipo=None,
@@ -4615,6 +4617,7 @@ def preparar_filas_resumen(movimientos, deudas, todos_movimientos):
     return [{
         **item,
         "monto_devuelto": devoluciones_por_gasto.get(item.get("ticket_movimiento"), 0) if item["tipo"] == "Gasto" else 0,
+        "es_devolucion": es_devolucion(item),
         "deuda_id": por_ticket.get(item.get("ticket_deuda")),
         "es_compra_compartida": bool(compartidas.get(item.get("ticket_movimiento", ""))),
     } for item in movimientos]
@@ -4791,6 +4794,7 @@ def resumen():
     return render_template(
         "resumen.html",
         ingresos=ingresos,
+        total_devoluciones=sum(item["monto"] for item in movimientos if es_devolucion(item)),
         cuentas_por_cobrar=saldo_cuentas_por_cobrar(deudas_actuales),
         flujo_cuentas=flujo_cuentas,
         gastos=gastos,

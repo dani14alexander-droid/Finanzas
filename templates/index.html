@@ -38,6 +38,9 @@
         <article class="metric-card">
           <span class="metric-icon metric-icon-income">{{ icon('income') }}</span>
           <span>Ingresos</span><strong class="positive">{{ ingresos|moneda }}</strong>
+          {% if total_devoluciones %}
+            <small>Incluye {{ total_devoluciones|moneda }} en devoluciones</small>
+          {% endif %}
           <small>{{ ingresos_lista|length }} registrados</small>
         </article>
         <article class="metric-card">
