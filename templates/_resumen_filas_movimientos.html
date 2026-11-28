@@ -2,14 +2,17 @@
   <tr>
     <td>{{ item.fecha|fecha_corta }}</td>
     <td>{{ item.tipo }}</td>
-    <td>{{ item.categoria or "Sin categoria" }}</td>
+    <td>
+      {% if item.es_devolucion %}
+        <span class="movement-badge movement-badge-refund">Devolución</span>
+      {% else %}
+        {{ item.categoria or "Sin categoria" }}
+      {% endif %}
+    </td>
     <td>
       {{ item.descripcion or "Sin descripcion" }}
       {% if item.monto_devuelto > 0 %}
         <span class="movement-badge movement-badge-refund">{{ "Devolución total" if item.monto_devuelto >= item.monto else "Devolución parcial" }}</span>
-      {% endif %}
-      {% if item.es_devolucion %}
-        <span class="movement-badge movement-badge-refund">Devolución</span>
       {% endif %}
       {% if item.es_compra_compartida %}
         <span class="movement-badge movement-badge-shared">Compra compartida</span>
