@@ -93,7 +93,7 @@
             </article>
           </div>
           <div class="chart-canvas-wrap variable-expenses-chart-wrap">
-            <canvas id="gastosVariablesChart"></canvas>
+            <canvas id="gastosVariablesChart" role="img" aria-label="Gastos variables del ciclo, vista {{ gastos_variables.vista }}"></canvas>
           </div>
           <div class="variable-expenses-legend" aria-label="Leyenda">
             <span><i class="legend-dot over"></i>Sobre la meta</span>
@@ -119,7 +119,7 @@
             <h2>Desglose de gastos</h2>
             <div class="pie-card">
               <div class="pie-chart">
-                <canvas id="gastosChart"></canvas>
+                <canvas id="gastosChart" role="img" aria-label="Desglose de gastos por categoría"></canvas>
               </div>
             </div>
             <div class="chart-legend">
@@ -162,7 +162,7 @@
             <h2>Distribución de recursos</h2>
             <div class="pie-card">
               <div class="pie-chart">
-                <canvas id="ingresosChart"></canvas>
+                <canvas id="ingresosChart" role="img" aria-label="Distribución de recursos del ciclo"></canvas>
               </div>
             </div>
             <div class="chart-legend">
@@ -250,6 +250,7 @@
         </div>
 
         <form class="filter-bar auto-filter" method="get" action="{{ url_for('resumen') }}#movimientos">
+          <input type="hidden" name="gastos_vista" value="{{ gastos_variables.vista }}">
           <input type="hidden" name="ciclo" value="{{ ciclo_seleccionado }}">
           <label>
             Buscar
