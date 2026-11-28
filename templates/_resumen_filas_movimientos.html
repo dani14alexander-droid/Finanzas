@@ -3,9 +3,17 @@
     <td>{{ item.fecha|fecha_corta }}</td>
     <td>{{ item.tipo }}</td>
     <td>{{ item.categoria or "Sin categoria" }}</td>
-    <td>{{ item.descripcion or "Sin descripcion" }}</td>
+    <td>
+      {{ item.descripcion or "Sin descripcion" }}
+      {% if item.monto_devuelto > 0 %}
+        <span class="movement-badge movement-badge-refund">{{ "Devolución total" if item.monto_devuelto >= item.monto else "Devolución parcial" }}</span>
+      {% endif %}
+      {% if item.es_compra_compartida %}
+        <span class="movement-badge movement-badge-shared">Compra compartida</span>
+      {% endif %}
+    </td>
     <td class="{{ 'positive' if item.tipo in ['Ingreso', 'Restitución'] else 'saving' if item.tipo == 'Ahorro' else 'negative' }}">
-      {{ item.monto|moneda }}{% if item.es_compra_compartida %}<span class="shared-purchase-mark" title="Compra compartida">**</span>{% endif %}
+      {{ item.monto|moneda }}
     </td>
     <td>
       {% if item.tipo in ['Cuenta por cobrar', 'Restitución'] and item.deuda_id is not none %}

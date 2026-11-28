@@ -1684,9 +1684,24 @@ select:focus {
   padding: 14px;
 }
 
-.shared-purchase-mark {
-  margin-left: 2px;
-  font-weight: 800;
+.movement-badge {
+  display: inline-block;
+  margin: 2px 0 2px 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.movement-badge-refund {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.movement-badge-shared {
+  background: #dbeafe;
+  color: #1e40af;
 }
 
 .shared-purchase-detail {
