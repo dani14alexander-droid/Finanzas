@@ -3,7 +3,7 @@ from bisect import bisect_right
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from functools import lru_cache, wraps
+from functools import cache, lru_cache, wraps
 from zoneinfo import ZoneInfo
 from io import BytesIO
 from math import ceil
@@ -23,6 +23,11 @@ try:
 except ImportError:
     psycopg = None
     dict_row = None
+
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None
 
 from flask import Flask, Response, g, has_request_context, redirect, render_template, request, send_file, url_for
 
@@ -222,8 +227,19 @@ def usar_base_datos():
     return bool(database_url() and psycopg)
 
 
+@cache
+def pool_db(pid, url):
+    # Each Gunicorn worker creates its own connections after it starts.
+    return ConnectionPool(
+        url, kwargs={"row_factory": dict_row}, min_size=0, max_size=6,
+        timeout=10, max_idle=60, open=True,
+    )
+
+
 def conectar_db():
-    return psycopg.connect(database_url(), row_factory=dict_row)
+    if ConnectionPool is None:
+        return psycopg.connect(database_url(), row_factory=dict_row)
+    return pool_db(os.getpid(), database_url()).connection()
 
 
 def error_base_datos(error):
@@ -610,6 +626,53 @@ def escribir_movimientos(movimientos):
             writer.writerow({columna: movimiento.get(columna, "") for columna in COLUMNAS})
 
 
+def insertar_movimiento_db(cursor, movimiento):
+    cursor.execute(
+        """
+        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            movimiento.get("fecha", ""),
+            movimiento.get("tipo", ""),
+            movimiento.get("categoria", ""),
+            movimiento.get("descripcion", ""),
+            float(movimiento.get("monto") or 0),
+            movimiento.get("ticket_deuda", ""),
+            movimiento.get("origen_deuda", ""),
+            movimiento.get("periodo_forzado", ""),
+            movimiento.get("ticket_movimiento", ""),
+            movimiento.get("ticket_fijo", ""),
+            movimiento.get("grupo_segmentacion", ""),
+            movimiento.get("ticket_gasto_devuelto", ""),
+        ),
+    )
+
+
+@invalida_lecturas
+def guardar_edicion_movimiento(movimientos, movimiento_id, anterior):
+    if not usar_base_datos() or anterior.get("ticket_deuda"):
+        escribir_movimientos(movimientos)
+        return True
+    asegurar_db()
+    columnas = ", ".join(COLUMNAS)
+    with conectar_db() as conexion, conexion.cursor() as cursor:
+        cursor.execute(
+            f"SELECT id, {columnas} FROM movimientos "
+            "WHERE id = (SELECT id FROM movimientos ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE",
+            (movimiento_id,),
+        )
+        fila = cursor.fetchone()
+        if not fila or any((fila.get(c) or "") != (anterior.get(c) or "") for c in COLUMNAS):
+            return False
+        actual = movimientos[movimiento_id]
+        cursor.execute(
+            "UPDATE movimientos SET " + ", ".join(f"{c} = %s" for c in COLUMNAS) + " WHERE id = %s",
+            [actual.get(c, "") for c in COLUMNAS] + [fila["id"]],
+        )
+    return True
+
+
 @invalida_lecturas
 def guardar_movimiento(movimiento):
     movimiento.setdefault("ticket_movimiento", uuid.uuid4().hex)
@@ -617,26 +680,7 @@ def guardar_movimiento(movimiento):
         asegurar_db()
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        movimiento.get("fecha", ""),
-                        movimiento.get("tipo", ""),
-                        movimiento.get("categoria", ""),
-                        movimiento.get("descripcion", ""),
-                        float(movimiento.get("monto") or 0),
-                        movimiento.get("ticket_deuda", ""),
-                        movimiento.get("origen_deuda", ""),
-                        movimiento.get("periodo_forzado", ""),
-                        movimiento.get("ticket_movimiento", ""),
-                        movimiento.get("ticket_fijo", ""),
-                        movimiento.get("grupo_segmentacion", ""),
-                        movimiento.get("ticket_gasto_devuelto", ""),
-                    ),
-                )
+                insertar_movimiento_db(cursor, movimiento)
         return movimiento["ticket_movimiento"]
 
     asegurar_csv()
@@ -2162,15 +2206,17 @@ def actualizar_automatizaciones_por_movimiento(movimiento, movimientos_actuales)
 
     automatizaciones = leer_automatizaciones()
     hubo_cambios = False
+    periodos_ciclo = None
     for item in automatizaciones:
         if item.get("ultimo_confirmado") != periodo:
             continue
         if not movimiento_coincide_automatizacion(movimiento, item):
             continue
+        if periodos_ciclo is None:
+            periodos_ciclo = periodos_movimientos_ciclos(movimientos_actuales)
         existe_movimiento = any(
-            periodo_item_ciclo(actual, movimientos_actuales) == periodo
-            and movimiento_coincide_automatizacion(actual, item)
-            for actual in movimientos_actuales
+            ciclo == periodo and movimiento_coincide_automatizacion(actual, item)
+            for actual, ciclo in zip(movimientos_actuales, periodos_ciclo)
         )
         if not existe_movimiento:
             item["ultimo_confirmado"] = ""
@@ -2190,6 +2236,7 @@ def sincronizar_automatizaciones_confirmadas():
     inicio_ventana = inicio_periodo - timedelta(days=7)
     hubo_cambios = False
     hubo_cambios_movimientos = False
+    periodos_ciclo = periodos_movimientos_ciclos(movimientos)
 
     for item in automatizaciones:
         if item.get("segmentacion"):
@@ -2197,7 +2244,7 @@ def sincronizar_automatizaciones_confirmadas():
         if int(item.get("vigencia_meses") or 0) <= 0 or item.get("vigencia_desde"):
             continue
         periodos_previos = [
-            mes for mes in periodos_movimiento_automatizacion(item, movimientos)
+            mes for mes in periodos_movimiento_automatizacion(item, movimientos, periodos_ciclo)
             if mes < periodo
         ]
         item["meses_pagados"] = max(
@@ -2213,11 +2260,11 @@ def sincronizar_automatizaciones_confirmadas():
             continue
 
         existe_en_periodo_actual = False
-        for movimiento in movimientos:
+        for indice, movimiento in enumerate(movimientos):
             if not movimiento_coincide_automatizacion(movimiento, item):
                 continue
             fecha = fecha_movimiento(movimiento.get("fecha", ""))
-            if periodo_item_ciclo(movimiento, movimientos) == periodo:
+            if periodos_ciclo[indice] == periodo:
                 existe_en_periodo_actual = True
                 break
             if (
@@ -2228,6 +2275,7 @@ def sincronizar_automatizaciones_confirmadas():
                 and not movimiento.get("periodo_forzado")
             ):
                 movimiento["periodo_forzado"] = periodo
+                periodos_ciclo[indice] = periodo
                 existe_en_periodo_actual = True
                 hubo_cambios_movimientos = True
                 break
@@ -2241,16 +2289,14 @@ def sincronizar_automatizaciones_confirmadas():
         if not periodo_confirmado:
             continue
         existe_movimiento = any(
-            periodo_item_ciclo(movimiento, movimientos) == periodo_confirmado
-            and movimiento_coincide_automatizacion(movimiento, item)
-            for movimiento in movimientos
+            ciclo == periodo_confirmado and movimiento_coincide_automatizacion(movimiento, item)
+            for movimiento, ciclo in zip(movimientos, periodos_ciclo)
         )
         if not existe_movimiento:
             item["ultimo_confirmado"] = ""
             item["ticket_ultimo"] = ""
             hubo_cambios = True
 
-    periodos_ciclo = periodos_movimientos_ciclos(movimientos)
     for item in automatizaciones:
         periodos = periodos_movimiento_automatizacion(item, movimientos, periodos_ciclo)
         meses_pagados, vencida = estado_vigencia_automatizacion(item, movimientos, periodos)
@@ -3520,7 +3566,8 @@ def editar(movimiento_id):
         subgastos = subgastos_desde_formulario(movimientos[movimiento_id]["fecha"])
         if sum(item["monto"] for item in subgastos) > movimientos[movimiento_id]["monto"]:
             return Response("Los subgastos no pueden superar el monto del gasto.", status=400)
-        escribir_movimientos(movimientos)
+        if not guardar_edicion_movimiento(movimientos, movimiento_id, movimiento_anterior):
+            return Response("El movimiento cambió. Vuelve a abrirlo antes de editar.", status=409)
         if es_movimiento_detallable(movimientos[movimiento_id]):
             escribir_subgastos_movimiento(ticket_movimiento, subgastos)
         else:
@@ -3800,6 +3847,40 @@ def recuperar_automatizacion():
     return redirect(url_for("automatizacion"))
 
 
+@invalida_lecturas
+def guardar_cambio_automatizacion(automatizaciones, indice, anterior, movimiento=None):
+    if not usar_base_datos():
+        if movimiento is not None:
+            guardar_movimiento(movimiento)
+        escribir_automatizaciones(automatizaciones)
+        return True
+    asegurar_db()
+    with conectar_db() as conexion, conexion.cursor() as cursor:
+        # Keep the same table order as the fixed-payment segmentation transaction.
+        if movimiento is not None:
+            cursor.execute("LOCK TABLE movimientos, automatizaciones IN ROW EXCLUSIVE MODE")
+        columnas = ", ".join(AUTOMATIZACION_COLUMNAS)
+        cursor.execute(
+            f"SELECT id, {columnas} FROM automatizaciones "
+            "WHERE id = (SELECT id FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE",
+            (indice,),
+        )
+        fila = cursor.fetchone()
+        if not fila or any((fila.get(c) or "") != (anterior.get(c) or "") for c in AUTOMATIZACION_COLUMNAS):
+            return False
+        actual = automatizaciones[indice]
+        cambios = [c for c in AUTOMATIZACION_COLUMNAS if actual.get(c) != anterior.get(c)]
+        if movimiento is not None:
+            movimiento.setdefault("ticket_movimiento", uuid.uuid4().hex)
+            insertar_movimiento_db(cursor, movimiento)
+        if cambios:
+            cursor.execute(
+                "UPDATE automatizaciones SET " + ", ".join(f"{c} = %s" for c in cambios) + " WHERE id = %s",
+                [actual[c] for c in cambios] + [fila["id"]],
+            )
+    return True
+
+
 @app.route("/automatizacion/confirmar/<int:automatizacion_id>", methods=["POST"])
 def confirmar_automatizacion(automatizacion_id):
     automatizaciones = leer_automatizaciones()
@@ -3807,6 +3888,7 @@ def confirmar_automatizacion(automatizacion_id):
         return redirect(url_for("automatizacion"))
 
     item = automatizaciones[automatizacion_id]
+    anterior = item.copy()
     descripcion = item["descripcion"] or item["categoria"]
     fecha = request.form.get("fecha") or proxima_fecha_mensual(item["dia_mes"])
     movimientos = leer_movimientos()
@@ -3820,23 +3902,25 @@ def confirmar_automatizacion(automatizacion_id):
         and inicio_periodo - timedelta(days=7) <= fecha_confirmada < inicio_periodo
     ):
         periodo_forzado = periodo
-    guardar_movimiento(
-        {
-            "fecha": fecha,
-            "tipo": item["tipo"],
-            "categoria": item["categoria"],
-            "descripcion": descripcion,
-            "monto": item["monto"],
-            "periodo_forzado": periodo_forzado,
-            "ticket_fijo": item.get("ticket_fijo", ""),
-        }
-    )
-    item["ultimo_confirmado"] = periodo_forzado or periodo_movimiento_ciclo(fecha, movimientos) or periodo
+    movimiento = {
+        "fecha": fecha,
+        "tipo": item["tipo"],
+        "categoria": item["categoria"],
+        "descripcion": descripcion,
+        "monto": item["monto"],
+        "periodo_forzado": periodo_forzado,
+        "ticket_fijo": item.get("ticket_fijo", ""),
+    }
+    periodo_confirmado = periodo_forzado or periodo_movimiento_ciclo(fecha, movimientos) or periodo
+    if item.get("ultimo_confirmado") == periodo_confirmado:
+        return redirect(url_for("automatizacion"))
+    item["ultimo_confirmado"] = periodo_confirmado
     item["ticket_ultimo"] = ""
     item["ultimo_anulado"] = ""
     item["razon_anulado"] = ""
     automatizaciones[automatizacion_id] = item
-    escribir_automatizaciones(automatizaciones)
+    if not guardar_cambio_automatizacion(automatizaciones, automatizacion_id, anterior, movimiento):
+        return Response("El gasto fijo cambió. Vuelve a abrirlo antes de confirmar.", status=409)
     return redirect(url_for("automatizacion"))
 
 
@@ -3936,6 +4020,7 @@ def editar_automatizacion(automatizacion_id):
 
     item = automatizaciones[automatizacion_id]
     if request.method == "POST":
+        anterior = item.copy()
         tipo = request.form.get("tipo", item["tipo"])
         if tipo not in TIPOS_AUTOMATIZACION:
             tipo = item["tipo"]
@@ -3990,7 +4075,8 @@ def editar_automatizacion(automatizacion_id):
                 or periodo_actual() in periodos_anteriores
             )
         automatizaciones[automatizacion_id] = item
-        escribir_automatizaciones(automatizaciones)
+        if not guardar_cambio_automatizacion(automatizaciones, automatizacion_id, anterior):
+            return Response("El gasto fijo cambió. Vuelve a abrirlo antes de editar.", status=409)
         if request.form.get("accion") == "considerar_anteriores":
             return redirect(
                 url_for("editar_automatizacion", automatizacion_id=automatizacion_id)
