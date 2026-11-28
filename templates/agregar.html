@@ -144,6 +144,62 @@
           {% endif %}
       </section>
 
+      {% if movimiento and movimiento.tipo == "Gasto" and huella_devolucion %}
+        <section class="panel section-gap">
+          <h2>Devoluciones</h2>
+          <p>Pagado {{ movimiento.monto|moneda }} · Devuelto {{ monto_devuelto|moneda }} · Costo final {{ (movimiento.monto - monto_devuelto)|moneda }}</p>
+          {% if devoluciones %}
+            <ul class="movement-list">
+              {% for item in devoluciones %}
+                <li><a href="{{ url_for('editar', movimiento_id=item.id) }}">{{ item.fecha|fecha_corta }} · {{ item.descripcion or item.categoria }} · {{ item.monto|moneda }}</a></li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+          {% if monto_devuelto < movimiento.monto %}
+            {% set accion_devolucion = url_for('registrar_devolucion', movimiento_id=movimiento.id) %}
+            {% set campos_devolucion %}
+              <input type="hidden" name="gasto" value="{{ huella_devolucion }}">
+              <input type="hidden" name="volver_ciclo" value="{{ volver_ciclo }}">
+              <input type="hidden" name="volver_q" value="{{ volver_busqueda }}">
+              <input type="hidden" name="volver_tipo" value="{{ volver_tipo }}">
+            {% endset %}
+            <form class="form" method="post" action="{{ accion_devolucion }}">
+              {{ campos_devolucion }}
+              <input type="hidden" name="operacion" value="{{ operacion_devolucion }}">
+              <label>Fecha del abono
+                <input type="date" name="fecha" value="{{ fecha_devolucion }}" max="{{ fecha_devolucion }}" required>
+              </label>
+              <label>Monto devuelto
+                <input type="number" name="monto" min="1" max="{{ (movimiento.monto - monto_devuelto)|int }}" step="1" required>
+              </label>
+              <label>Descripción (opcional)
+                <input type="text" name="descripcion">
+              </label>
+              <div class="actions"><button type="submit">Registrar devolución</button></div>
+            </form>
+            {% if devoluciones_disponibles %}
+              <form class="form section-gap" method="post" action="{{ accion_devolucion }}">
+                {{ campos_devolucion }}
+                <label>Devolución existente
+                  <select name="devolucion_existente" required>
+                    <option value="">Selecciona una devolución</option>
+                    {% for huella, item in devoluciones_disponibles %}
+                      <option value="{{ huella }}">{{ item.fecha|fecha_corta }} · {{ item.descripcion or item.categoria }} · {{ item.monto|moneda }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <div class="actions"><button type="submit">Vincular devolución</button></div>
+              </form>
+            {% endif %}
+          {% endif %}
+        </section>
+      {% elif gasto_original %}
+        <section class="panel section-gap">
+          <h2>Gasto vinculado</h2>
+          <a href="{{ url_for('editar', movimiento_id=gasto_original.id) }}">{{ gasto_original.descripcion or gasto_original.categoria }} · {{ gasto_original.monto|moneda }}</a>
+        </section>
+      {% endif %}
+
       {% if tipo == "Ingreso" %}
         <section class="panel section-gap">
           <p class="eyebrow">Ingreso automatico</p>
