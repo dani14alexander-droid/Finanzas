@@ -42,6 +42,7 @@
           <strong class="positive">{{ ingresos|moneda }}</strong>
           {% if total_devoluciones %}
             <small>Incluye {{ total_devoluciones|moneda }} en devoluciones</small>
+            <small>Ingresos sin devoluciones: {{ (ingresos - total_devoluciones)|moneda }}</small>
           {% endif %}
         </article>
         <article>

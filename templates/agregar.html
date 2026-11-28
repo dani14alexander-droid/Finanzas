@@ -95,7 +95,7 @@
                       <small>Gasto vinculado · {{ gasto_original.fecha|fecha_corta }}</small>
                       <a href="{{ url_for('editar', movimiento_id=gasto_original.id) }}">{{ gasto_original.descripcion or gasto_original.categoria }}</a>
                     </div>
-                    <strong class="paid-status">{{ movimiento.monto|moneda }}</strong>
+                    <strong>{{ gasto_original.monto|moneda }}</strong>
                   </li>
                 </ul>
               {% endif %}
