@@ -4604,11 +4604,17 @@ def filtrar_movimientos_resumen(movimientos, busqueda, filtro_tipo):
     return movimientos
 
 
-def preparar_filas_resumen(movimientos, deudas):
+def preparar_filas_resumen(movimientos, deudas, todos_movimientos):
     compartidas = deudas_compartidas_por_gasto(deudas)
     por_ticket = {item.get("ticket_deuda"): item["id"] for item in deudas if item.get("ticket_deuda")}
+    devoluciones_por_gasto = {}
+    for item in todos_movimientos:
+        ticket = item.get("ticket_gasto_devuelto")
+        if ticket and es_devolucion(item):
+            devoluciones_por_gasto[ticket] = devoluciones_por_gasto.get(ticket, 0) + item["monto"]
     return [{
         **item,
+        "monto_devuelto": devoluciones_por_gasto.get(item.get("ticket_movimiento"), 0) if item["tipo"] == "Gasto" else 0,
         "deuda_id": por_ticket.get(item.get("ticket_deuda")),
         "es_compra_compartida": bool(compartidas.get(item.get("ticket_movimiento", ""))),
     } for item in movimientos]
@@ -4632,7 +4638,7 @@ def movimientos_resumen_fecha():
             ciclo = ciclos[0]["valor"] if ciclos else clave_ciclo(fecha_hoy_chile(), movimientos)
         seleccion = filtrar_movimientos_resumen(movimientos_de_ciclo(movimientos, ciclo)[0], busqueda, tipo)
         mensaje = "No hay movimientos que coincidan con la búsqueda."
-    filas = preparar_filas_resumen(seleccion, leer_deudas())
+    filas = preparar_filas_resumen(seleccion, leer_deudas(), movimientos)
     html = app.jinja_env.get_template("_resumen_filas_movimientos.html").render(
         movimientos_filtrados=filas, ciclo_seleccionado=ciclo, busqueda=busqueda,
         filtro_tipo=tipo, mensaje_sin_movimientos=mensaje,
@@ -4780,7 +4786,7 @@ def resumen():
         seleccion = [item for item in todos_movimientos if item.get("fecha") == fecha_agregar]
     else:
         seleccion = filtrar_movimientos_resumen(movimientos, busqueda, filtro_tipo)
-    movimientos_filtrados = preparar_filas_resumen(seleccion, deudas_actuales)
+    movimientos_filtrados = preparar_filas_resumen(seleccion, deudas_actuales, todos_movimientos)
 
     return render_template(
         "resumen.html",
