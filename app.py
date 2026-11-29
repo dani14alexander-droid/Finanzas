@@ -98,7 +98,7 @@ LOCK_CONFIRMACIONES_FIJAS = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
-    "ticket_gasto_devuelto",
+    "ticket_gasto_devuelto", "desglose_categorias",
 ]
 AUTOMATIZACION_COLUMNAS = [
     "tipo",
@@ -374,6 +374,7 @@ def asegurar_db():
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_fijo TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS grupo_segmentacion TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_gasto_devuelto TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS desglose_categorias TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE subgastos_efectivo ADD COLUMN IF NOT EXISTS fecha TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS modalidad TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS cuotas_total INTEGER NOT NULL DEFAULT 1")
@@ -523,7 +524,7 @@ def leer_movimientos():
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute(
-                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto FROM movimientos ORDER BY id"
+                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias FROM movimientos ORDER BY id"
                 )
                 movimientos = []
                 for indice, fila in enumerate(cursor.fetchall()):
@@ -596,8 +597,8 @@ def escribir_movimientos(movimientos):
                 cursor.execute("TRUNCATE movimientos RESTART IDENTITY")
                 cursor.executemany(
                     """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -613,6 +614,7 @@ def escribir_movimientos(movimientos):
                             movimiento.get("ticket_fijo", ""),
                             movimiento.get("grupo_segmentacion", ""),
                             movimiento.get("ticket_gasto_devuelto", ""),
+                            movimiento.get("desglose_categorias", ""),
                         )
                         for movimiento in movimientos
                     ],
@@ -630,8 +632,8 @@ def escribir_movimientos(movimientos):
 def insertar_movimiento_db(cursor, movimiento):
     cursor.execute(
         """
-        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             movimiento.get("fecha", ""),
@@ -646,6 +648,7 @@ def insertar_movimiento_db(cursor, movimiento):
             movimiento.get("ticket_fijo", ""),
             movimiento.get("grupo_segmentacion", ""),
             movimiento.get("ticket_gasto_devuelto", ""),
+            movimiento.get("desglose_categorias", ""),
         ),
     )
 
@@ -1514,7 +1517,58 @@ def ahorros_acumulados_por_categoria(movimientos, subgastos_agrupados):
     ]
 
 
+def desglose_movimiento(movimiento):
+    return json.loads(movimiento.get("desglose_categorias") or "[]")
+
+
+app.jinja_env.globals["desglose_movimiento"] = desglose_movimiento
+
+
+def guardar_desglose_formulario(movimiento):
+    categorias = request.form.getlist("desglose_categoria")
+    valores = request.form.getlist("desglose_valor")
+    modo = request.form.get("desglose_modo", "monto")
+    if not any(valor.strip() for valor in categorias + valores):
+        return
+    mensaje = "Ingresa categorías distintas y valores positivos para repartir todo el gasto."
+    if movimiento["tipo"] != "Gasto" or modo not in {"monto", "porcentaje"} or len(categorias) != len(valores):
+        raise ValueError(mensaje)
+    partes = []
+    total = Decimal(str(movimiento["monto"]))
+    disponibles = {categoria.casefold(): categoria for categoria in categorias_existentes()["Gasto"]}
+    usadas = set()
+    acumulado = Decimal(0)
+    for categoria, valor in zip(categorias, valores):
+        clave = categoria.strip().casefold()
+        if not clave and not valor.strip():
+            continue
+        try:
+            cantidad = Decimal(valor)
+        except InvalidOperation:
+            raise ValueError(mensaje) from None
+        if (clave in usadas or clave not in disponibles or clave == CATEGORIA_EFECTIVO.casefold()
+                or not cantidad.is_finite() or not 0 < cantidad <= (100 if modo == "porcentaje" else total)):
+            raise ValueError(mensaje)
+        usadas.add(clave)
+        acumulado += cantidad
+        partes.append((disponibles[clave], cantidad))
+    if len(partes) < 2 or acumulado != (100 if modo == "porcentaje" else total):
+        raise ValueError(mensaje)
+    importes = [total * cantidad / 100 if modo == "porcentaje" else cantidad for _, cantidad in partes]
+    if any(importe != importe.to_integral_value() or importe <= 0 for importe in importes):
+        raise ValueError("El desglose debe asignar pesos enteros y positivos a cada categoría.")
+    movimiento["categoria"] = partes[0][0]
+    movimiento["desglose_categorias"] = json.dumps(
+        [(categoria, int(importe)) for (categoria, _), importe in zip(partes, importes)],
+        ensure_ascii=False,
+    )
+
+
 def categorias_efectivas_movimiento(movimiento, monto_efectivo, subgastos_agrupados):
+    desglose = desglose_movimiento(movimiento)
+    if desglose:
+        factor = monto_efectivo / movimiento["monto"]
+        return [(categoria, monto * factor) for categoria, monto in desglose]
     if not (
         movimiento.get("tipo") == "Gasto"
         and movimiento.get("categoria", "").strip().lower() == CATEGORIA_EFECTIVO.lower()
@@ -2359,7 +2413,7 @@ def guardar_cambio_registro_fijo(movimientos, automatizaciones, movimiento_id, a
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute("LOCK TABLE movimientos, automatizaciones IN EXCLUSIVE MODE")
-                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
+                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
                 fila_mov = cursor.fetchone()
                 cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
                 fila_fijo = cursor.fetchone()
@@ -2994,7 +3048,9 @@ def recomendaciones_dashboard(datos, variables):
     categorias_gasto = {}
     for movimiento in datos["gastos_lista"]:
         categoria = movimiento.get("categoria") or "Sin categor\u00eda"
-        categorias_gasto[categoria] = categorias_gasto.get(categoria, 0) + float(movimiento.get("monto") or 0)
+        partes = desglose_movimiento(movimiento) or [(categoria, float(movimiento.get("monto") or 0))]
+        for categoria, monto in partes:
+            categorias_gasto[categoria] = categorias_gasto.get(categoria, 0) + monto
     if categorias_gasto:
         categoria, monto_categoria = max(categorias_gasto.items(), key=lambda par: par[1])
         total_gastos = sum(categorias_gasto.values())
@@ -3230,6 +3286,17 @@ def reemplazar_categoria_eliminada(tipo, categoria):
             ):
                 item["categoria"] = CATEGORIA_SIN_ASIGNAR
                 hubo_cambios = True
+            partes = desglose_movimiento(item)
+            if item.get("tipo") == tipo and any(nombre.lower() == categoria_clave for nombre, _ in partes):
+                importes = {}
+                for nombre, monto in partes:
+                    destino = CATEGORIA_SIN_ASIGNAR if nombre.lower() == categoria_clave else nombre
+                    importes[destino] = importes.get(destino, 0) + monto
+                item["categoria"] = next(iter(importes))
+                item["desglose_categorias"] = (
+                    json.dumps(list(importes.items()), ensure_ascii=False) if len(importes) > 1 else ""
+                )
+                hubo_cambios = True
         if hubo_cambios:
             escribir(items)
 
@@ -3341,6 +3408,10 @@ def agregar():
             "descripcion": request.form.get("descripcion", "").strip(),
             "monto": float(request.form.get("monto", 0) or 0),
         }
+        try:
+            guardar_desglose_formulario(movimiento)
+        except ValueError as error:
+            return Response(str(error), status=400)
         subgastos = subgastos_desde_formulario(movimiento["fecha"])
         if sum(item["monto"] for item in subgastos) > movimiento["monto"]:
             return Response("Los subgastos no pueden superar el monto del gasto.", status=400)
@@ -3373,6 +3444,10 @@ def agregar_por_tipo(tipo):
             "descripcion": request.form.get("descripcion", "").strip(),
             "monto": float(request.form.get("monto", 0) or 0),
         }
+        try:
+            guardar_desglose_formulario(movimiento)
+        except ValueError as error:
+            return Response(str(error), status=400)
         subgastos = subgastos_desde_formulario(movimiento["fecha"])
         if sum(item["monto"] for item in subgastos) > movimiento["monto"]:
             return Response("Los subgastos no pueden superar el monto del gasto.", status=400)
@@ -3575,6 +3650,10 @@ def editar(movimiento_id):
             "ticket_gasto_devuelto": movimiento.get("ticket_gasto_devuelto", ""),
         }
         actualizado = movimientos[movimiento_id]
+        try:
+            guardar_desglose_formulario(actualizado)
+        except ValueError as error:
+            return Response(str(error), status=400)
         vinculadas = devoluciones_del_gasto(movimiento_anterior, movimientos)
         if vinculadas and any(not devolucion_aplicable(actualizado, item, movimientos) for item in vinculadas):
             return Response("El cambio dejaría devoluciones fuera de la fecha o monto de la compra.", status=400)
@@ -4765,6 +4844,7 @@ def filtrar_movimientos_resumen(movimientos, busqueda, filtro_tipo):
             item.get("fecha", ""), fecha_corta(item.get("fecha", "")),
             item.get("tipo", ""), item.get("categoria", ""),
             item.get("descripcion", ""), str(item.get("monto", "")),
+            *(categoria for categoria, _ in desglose_movimiento(item)),
         ]).casefold()]
     return movimientos
 

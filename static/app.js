@@ -1052,3 +1052,37 @@ document.querySelectorAll(".fixed-more[popovertarget]").forEach((button) => {
     menu.style.right = Math.max(window.innerWidth - anchor.right, 6) + "px";
   });
 });
+
+for (const section of document.querySelectorAll("[data-desglose]")) {
+  const form = section.closest("form");
+  const tipo = form.querySelector('[name="tipo"]');
+  const categoria = form.querySelector('[name="categoria"]');
+  const toggle = section.querySelector("[data-desglose-toggle]");
+  const campos = section.querySelector("[data-desglose-campos]");
+  const lista = section.querySelector("[data-desglose-lista]");
+  const filaVacia = lista.firstElementChild.cloneNode(true);
+  for (const input of filaVacia.querySelectorAll("input")) input.value = "";
+
+  function actualizarDesglose() {
+    const esGasto = !tipo || tipo.value === "Gasto";
+    const usaDesglose = esGasto && toggle.checked;
+    section.hidden = !esGasto;
+    campos.hidden = !usaDesglose;
+    campos.disabled = !usaDesglose;
+    categoria.closest("label").hidden = usaDesglose;
+    categoria.required = !usaDesglose;
+  }
+
+  toggle.addEventListener("change", actualizarDesglose);
+  tipo?.addEventListener("change", actualizarDesglose);
+  section.querySelector("[data-desglose-agregar]").addEventListener("click", () => {
+    const fila = filaVacia.cloneNode(true);
+    lista.append(fila);
+    fila.querySelector("input").focus();
+  });
+  lista.addEventListener("click", (event) => {
+    const quitar = event.target.closest("[data-desglose-quitar]");
+    if (quitar && lista.children.length > 2) quitar.closest("[data-desglose-fila]").remove();
+  });
+  actualizarDesglose();
+}
