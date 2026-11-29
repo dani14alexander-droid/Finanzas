@@ -12,15 +12,16 @@
       </select>
     </label>
     <p class="hint-inline">Los montos deben sumar el total del gasto, o los porcentajes deben sumar 100%.</p>
-    <div data-desglose-lista>
+    <div class="desglose-lista" data-desglose-lista>
       {% for categoria, monto in partes or [('', ''), ('', '')] %}
-        <div data-desglose-fila>
+        <div class="desglose-fila" data-desglose-fila>
           <label>Categoría <input name="desglose_categoria" list="categorias-gasto" value="{{ categoria }}" required></label>
           <label>Valor <input name="desglose_valor" type="number" min="0" step="any" value="{{ monto }}" required></label>
           <button type="button" data-desglose-quitar>Quitar</button>
         </div>
       {% endfor %}
     </div>
-    <button type="button" data-desglose-agregar>Agregar categoría</button>
+    <button class="desglose-agregar" type="button" data-desglose-agregar>Agregar categoría</button>
+    <p class="desglose-estado" data-desglose-estado role="status"></p>
   </fieldset>
 </section>
