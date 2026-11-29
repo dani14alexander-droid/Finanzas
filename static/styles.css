@@ -2806,3 +2806,37 @@ input:focus, select:focus { border-color: #4584eb; outline-color: #a7c8ff; }
   border-radius: 8px;
   box-shadow: 0 6px 16px #10234422;
 }
+
+.desglose-lista,
+.desglose-fila {
+  display: grid;
+  gap: 12px;
+}
+
+.desglose-fila {
+  align-items: end;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+}
+
+.desglose-fila input {
+  width: 100%;
+}
+
+.desglose-agregar {
+  margin-top: 16px;
+}
+
+.desglose-estado {
+  margin: 12px 0 0;
+  font-weight: 600;
+}
+
+@media (max-width: 480px) {
+  .desglose-fila {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .desglose-fila label:first-child {
+    grid-column: 1 / -1;
+  }
+}

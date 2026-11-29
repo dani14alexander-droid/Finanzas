@@ -1053,6 +1053,8 @@ document.querySelectorAll(".fixed-more[popovertarget]").forEach((button) => {
   });
 });
 
+const formatoDesglose = new Intl.NumberFormat("es-CL", { maximumFractionDigits: 12 });
+
 for (const section of document.querySelectorAll("[data-desglose]")) {
   const form = section.closest("form");
   const tipo = form.querySelector('[name="tipo"]');
@@ -1060,8 +1062,44 @@ for (const section of document.querySelectorAll("[data-desglose]")) {
   const toggle = section.querySelector("[data-desglose-toggle]");
   const campos = section.querySelector("[data-desglose-campos]");
   const lista = section.querySelector("[data-desglose-lista]");
+  const total = form.querySelector('[name="monto"]');
+  const modo = section.querySelector('[name="desglose_modo"]');
+  const estado = section.querySelector("[data-desglose-estado]");
   const filaVacia = lista.firstElementChild.cloneNode(true);
   for (const input of filaVacia.querySelectorAll("input")) input.value = "";
+
+  function actualizarEstado() {
+    const porcentajes = modo.value === "porcentaje";
+    const objetivo = porcentajes ? 100 : total.valueAsNumber;
+    const valores = [...lista.querySelectorAll('[name="desglose_valor"]')];
+    const suma = valores.reduce((acumulado, campo) => acumulado + (campo.valueAsNumber || 0), 0);
+    const formatear = (numero) => porcentajes
+      ? `${formatoDesglose.format(numero)} %`
+      : `$${formatoDesglose.format(numero)}`;
+    let mensaje;
+    let estilo = "";
+    if (!Number.isFinite(objetivo) || objetivo <= 0) {
+      mensaje = "Ingresa el monto total para comprobar el reparto.";
+    } else {
+      const diferencia = objetivo - suma;
+      const cuadra = Math.abs(diferencia) <= Number.EPSILON * Math.max(objetivo, suma) * valores.length;
+      const reparto = `Asignado: ${formatear(suma)} de ${formatear(objetivo)}.`;
+      if (cuadra && valores.every((campo) => campo.valueAsNumber > 0)) {
+        estilo = "positive";
+        mensaje = `${reparto} La suma cuadra.`;
+      } else if (cuadra) {
+        estilo = "negative";
+        mensaje = `${reparto} Ingresa un valor positivo en cada categoría.`;
+      } else {
+        estilo = "negative";
+        const detalle = diferencia > 0 ? "Falta por repartir" : "Exceso";
+        mensaje = `${reparto} ${detalle}: ${formatear(Math.abs(diferencia))}.`;
+      }
+    }
+    estado.classList.toggle("positive", estilo === "positive");
+    estado.classList.toggle("negative", estilo === "negative");
+    if (estado.textContent !== mensaje) estado.textContent = mensaje;
+  }
 
   function actualizarDesglose() {
     const esGasto = !tipo || tipo.value === "Gasto";
@@ -1071,18 +1109,26 @@ for (const section of document.querySelectorAll("[data-desglose]")) {
     campos.disabled = !usaDesglose;
     categoria.closest("label").hidden = usaDesglose;
     categoria.required = !usaDesglose;
+    if (usaDesglose) actualizarEstado();
   }
 
   toggle.addEventListener("change", actualizarDesglose);
   tipo?.addEventListener("change", actualizarDesglose);
+  total.addEventListener("input", actualizarDesglose);
+  modo.addEventListener("change", actualizarEstado);
+  lista.addEventListener("input", actualizarEstado);
   section.querySelector("[data-desglose-agregar]").addEventListener("click", () => {
     const fila = filaVacia.cloneNode(true);
     lista.append(fila);
+    actualizarEstado();
     fila.querySelector("input").focus();
   });
   lista.addEventListener("click", (event) => {
     const quitar = event.target.closest("[data-desglose-quitar]");
-    if (quitar && lista.children.length > 2) quitar.closest("[data-desglose-fila]").remove();
+    if (quitar && lista.children.length > 2) {
+      quitar.closest("[data-desglose-fila]").remove();
+      actualizarEstado();
+    }
   });
   actualizarDesglose();
 }
