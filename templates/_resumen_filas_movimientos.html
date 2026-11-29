@@ -11,6 +11,9 @@
     </td>
     <td>
       {{ item.descripcion or "Sin descripcion" }}
+      {% if item.cobrado_antes_del_ciclo %}
+        <span class="movement-badge movement-badge-shared">Cobrado antes del inicio del ciclo</span>
+      {% endif %}
       {% if item.monto_devuelto > 0 %}
         <span class="movement-badge movement-badge-refund">{{ "Devolución total" if item.monto_devuelto >= item.monto else "Devolución parcial" }}</span>
       {% endif %}
