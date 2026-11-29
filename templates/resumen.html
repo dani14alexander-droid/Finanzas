@@ -305,7 +305,7 @@
                     <td><input form="quick-add-movement" type="text" name="categoria" list="categorias-gasto" data-category-list placeholder="Categoria" required></td>
                     <td><input form="quick-add-movement" type="text" name="descripcion" placeholder="Descripcion"></td>
                     <td><input form="quick-add-movement" type="number" name="monto" min="0" step="1" inputmode="numeric" placeholder="0" required></td>
-                    <td><button form="quick-add-movement" type="submit">Agregar</button></td>
+                    <td><button form="quick-add-movement" type="submit">Agregar</button> <a class="table-action" href="{{ url_for('agregar_por_tipo', tipo='gasto') }}">Dividir gasto</a></td>
                 </tr>
               </tbody>
               <tbody data-movement-rows>{% include "_resumen_filas_movimientos.html" %}</tbody>

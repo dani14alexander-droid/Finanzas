@@ -6,7 +6,7 @@
       {% if item.es_devolucion %}
         <span class="movement-badge movement-badge-refund">Devolución</span>
       {% else %}
-        {{ item.categoria or "Sin categoria" }}
+        {% set partes = desglose_movimiento(item) %}{{ partes|map(attribute=0)|join(" · ") if partes else (item.categoria or "Sin categoria") }}
       {% endif %}
     </td>
     <td>
