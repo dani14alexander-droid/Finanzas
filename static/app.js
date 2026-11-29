@@ -1042,3 +1042,13 @@ const buildVariableExpensesChart = () => {
 };
 
 buildVariableExpensesChart();
+
+document.querySelectorAll(".fixed-more[popovertarget]").forEach((button) => {
+  const menu = document.getElementById(button.getAttribute("popovertarget"));
+  menu.addEventListener("beforetoggle", (event) => {
+    if (event.newState !== "open") return;
+    const anchor = button.getBoundingClientRect();
+    menu.style.top = Math.min(anchor.bottom + 4, window.innerHeight - 58) + "px";
+    menu.style.right = Math.max(window.innerWidth - anchor.right, 6) + "px";
+  });
+});

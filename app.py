@@ -94,6 +94,7 @@ ENV_PATH = BASE_DIR / ".env"
 LINK_PATH = BASE_DIR / "link.txt"
 DB_LISTA = False
 LOCK_DEVOLUCIONES_CSV = Lock()
+LOCK_CONFIRMACIONES_FIJAS = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
@@ -1739,6 +1740,7 @@ def opciones_ciclos(movimientos):
             if (fecha := fecha_movimiento(item.get("fecha", "")))
         }
 
+    claves.update(item["periodo_forzado"] for item in movimientos if item.get("periodo_forzado"))
     opciones = []
     for clave in sorted(claves, reverse=True):
         inicio, fin = rango_ciclo(clave, movimientos)
@@ -1835,6 +1837,7 @@ def moneda(valor):
 
 app.jinja_env.filters["moneda"] = moneda
 app.jinja_env.filters["fecha_corta"] = fecha_corta
+app.jinja_env.filters["etiqueta_ciclo"] = etiqueta_ciclo
 app.jinja_env.filters["periodo_legible"] = periodo_legible
 
 
@@ -2199,6 +2202,20 @@ def siguiente_periodo_ciclo(periodo):
     return f"{siguiente.year}-{siguiente.month:02d}"
 
 
+def proximo_ciclo_presupuestario(hoy, movimientos):
+    esperado = fecha_sueldo_esperada(hoy)
+    if esperado <= hoy:
+        esperado = fecha_sueldo_esperada(sumar_meses(hoy, 1))
+    fin_mes_esperado = esperado.replace(day=calendar.monthrange(esperado.year, esperado.month)[1])
+    fechas_programadas = [
+        fecha for item in movimientos
+        if es_sueldo(item)
+        and (fecha := fecha_movimiento(item.get("fecha", "")))
+        and hoy < fecha <= fin_mes_esperado
+    ]
+    return min(fechas_programadas, default=esperado).isoformat()
+
+
 def actualizar_automatizaciones_por_movimiento(movimiento, movimientos_actuales):
     periodo = periodo_item_ciclo(movimiento, movimientos_actuales)
     if not periodo:
@@ -2298,7 +2315,10 @@ def sincronizar_automatizaciones_confirmadas():
             hubo_cambios = True
 
     for item in automatizaciones:
-        periodos = periodos_movimiento_automatizacion(item, movimientos, periodos_ciclo)
+        periodos = [
+            ciclo for ciclo in periodos_movimiento_automatizacion(item, movimientos, periodos_ciclo)
+            if ciclo <= periodo
+        ]
         meses_pagados, vencida = estado_vigencia_automatizacion(item, movimientos, periodos)
         item["meses_pagados_actuales"] = meses_pagados
         item["vigencia_vencida"] = vencida
@@ -3782,6 +3802,12 @@ def automatizacion():
     )
     compromiso_mensual = total_gastos_fijos + total_ahorros_planificados
     movimientos_pagina = leer_movimientos()
+    proximo_periodo = proximo_ciclo_presupuestario(fecha_hoy_chile(), movimientos_pagina)
+    periodos_registrados = periodos_movimientos_ciclos(movimientos_pagina)
+    anticipadas = {
+        item["id"] for item in confirmadas
+        if proximo_periodo in periodos_movimiento_automatizacion(item, movimientos_pagina, periodos_registrados)
+    }
     sueldo = ultimo_sueldo(movimientos_pagina)
     sueldo_monto = sueldo[1]["monto"] if sueldo else 0
     candidatos_recuperar = candidatos_recuperar_automatizaciones(
@@ -3796,6 +3822,10 @@ def automatizacion():
         candidatos_recuperar=candidatos_recuperar,
         pendientes=pendientes,
         confirmadas=confirmadas,
+        anticipadas=anticipadas,
+        proximo_periodo=proximo_periodo,
+        inicio_periodo=rango_ciclo(periodo, movimientos_pagina)[0].isoformat(),
+        hoy=fecha_hoy_chile().isoformat(),
         anuladas=anuladas,
         periodo=periodo,
         total_gastos_fijos=total_gastos_fijos,
@@ -3848,11 +3878,12 @@ def recuperar_automatizacion():
 
 
 @invalida_lecturas
-def guardar_cambio_automatizacion(automatizaciones, indice, anterior, movimiento=None):
+def guardar_cambio_automatizacion(automatizaciones, indice, anterior, movimiento=None, periodo_confirmado=None):
     if not usar_base_datos():
         if movimiento is not None:
             guardar_movimiento(movimiento)
-        escribir_automatizaciones(automatizaciones)
+        if automatizaciones[indice] != anterior:
+            escribir_automatizaciones(automatizaciones)
         return True
     asegurar_db()
     with conectar_db() as conexion, conexion.cursor() as cursor:
@@ -3871,6 +3902,10 @@ def guardar_cambio_automatizacion(automatizaciones, indice, anterior, movimiento
         actual = automatizaciones[indice]
         cambios = [c for c in AUTOMATIZACION_COLUMNAS if actual.get(c) != anterior.get(c)]
         if movimiento is not None:
+            if periodo_confirmado:
+                cursor.execute("SELECT fecha, tipo, categoria, descripcion, monto, periodo_forzado, ticket_fijo FROM movimientos")
+                if periodo_confirmado in periodos_movimiento_automatizacion(actual, cursor.fetchall()):
+                    return False
             movimiento.setdefault("ticket_movimiento", uuid.uuid4().hex)
             insertar_movimiento_db(cursor, movimiento)
         if cambios:
@@ -3883,6 +3918,11 @@ def guardar_cambio_automatizacion(automatizaciones, indice, anterior, movimiento
 
 @app.route("/automatizacion/confirmar/<int:automatizacion_id>", methods=["POST"])
 def confirmar_automatizacion(automatizacion_id):
+    with LOCK_CONFIRMACIONES_FIJAS:
+        return confirmar_gasto_fijo(automatizacion_id)
+
+
+def confirmar_gasto_fijo(automatizacion_id):
     automatizaciones = leer_automatizaciones()
     if automatizacion_id < 0 or automatizacion_id >= len(automatizaciones):
         return redirect(url_for("automatizacion"))
@@ -3902,6 +3942,37 @@ def confirmar_automatizacion(automatizacion_id):
         and inicio_periodo - timedelta(days=7) <= fecha_confirmada < inicio_periodo
     ):
         periodo_forzado = periodo
+    periodo_solicitado = request.form.get("periodo_destino")
+    if periodo_solicitado is not None:
+        hoy = fecha_hoy_chile()
+        proximo_periodo = proximo_ciclo_presupuestario(hoy, movimientos)
+        periodos = periodos_movimiento_automatizacion(item, movimientos)
+        if periodo_solicitado in periodos:
+            return redirect(url_for("automatizacion"))
+        if (
+            periodo_solicitado != proximo_periodo
+            or item["tipo"] != "Gasto"
+            or not item["activo"]
+            or item.get("segmentacion")
+            or esta_anulada(item, proximo_periodo)
+            or estado_vigencia_automatizacion(item, movimientos, periodos)[1]
+            or (
+                periodo not in periodos
+                and not cubierto_por_pago_original(
+                    item, padres_de_segmentacion(automatizaciones), movimientos,
+                    periodos_movimientos_ciclos(movimientos), periodo,
+                )
+            )
+        ):
+            return Response("El próximo ciclo ya no está disponible para este gasto.", status=409)
+        if (
+            not request.form.get("fecha")
+            or not fecha_confirmada
+            or not inicio_periodo <= fecha_confirmada <= hoy
+            or fecha_confirmada >= fecha_movimiento(proximo_periodo)
+        ):
+            return Response("Ingresa una fecha de cobro del ciclo actual que ya haya ocurrido.", status=400)
+        periodo_forzado = proximo_periodo
     movimiento = {
         "fecha": fecha,
         "tipo": item["tipo"],
@@ -3912,6 +3983,12 @@ def confirmar_automatizacion(automatizacion_id):
         "ticket_fijo": item.get("ticket_fijo", ""),
     }
     periodo_confirmado = periodo_forzado or periodo_movimiento_ciclo(fecha, movimientos) or periodo
+    if periodo_confirmado in periodos_movimiento_automatizacion(item, movimientos):
+        return redirect(url_for("automatizacion"))
+    if periodo_solicitado is not None:
+        if not guardar_cambio_automatizacion(automatizaciones, automatizacion_id, anterior, movimiento, periodo_confirmado):
+            return Response("El gasto fijo cambió. Vuelve a abrirlo antes de confirmar.", status=409)
+        return redirect(url_for("automatizacion"))
     if item.get("ultimo_confirmado") == periodo_confirmado:
         return redirect(url_for("automatizacion"))
     item["ultimo_confirmado"] = periodo_confirmado
@@ -3919,7 +3996,7 @@ def confirmar_automatizacion(automatizacion_id):
     item["ultimo_anulado"] = ""
     item["razon_anulado"] = ""
     automatizaciones[automatizacion_id] = item
-    if not guardar_cambio_automatizacion(automatizaciones, automatizacion_id, anterior, movimiento):
+    if not guardar_cambio_automatizacion(automatizaciones, automatizacion_id, anterior, movimiento, periodo_confirmado):
         return Response("El gasto fijo cambió. Vuelve a abrirlo antes de confirmar.", status=409)
     return redirect(url_for("automatizacion"))
 
@@ -4703,6 +4780,11 @@ def preparar_filas_resumen(movimientos, deudas, todos_movimientos):
     return [{
         **item,
         "monto_devuelto": devoluciones_por_gasto.get(item.get("ticket_movimiento"), 0) if item["tipo"] == "Gasto" else 0,
+        "cobrado_antes_del_ciclo": bool(
+            item.get("periodo_forzado")
+            and (fecha_cobro := fecha_movimiento(item.get("fecha", "")))
+            and fecha_cobro < rango_ciclo(item["periodo_forzado"], todos_movimientos)[0]
+        ),
         "es_devolucion": es_devolucion(item),
         "deuda_id": por_ticket.get(item.get("ticket_deuda")),
         "es_compra_compartida": bool(compartidas.get(item.get("ticket_movimiento", ""))),
@@ -4739,9 +4821,7 @@ def movimientos_resumen_fecha():
 def resumen():
     todos_movimientos = leer_movimientos()
     ciclos = opciones_ciclos(todos_movimientos)
-    ciclo_seleccionado = request.args.get("ciclo") or (
-        ciclos[0]["valor"] if ciclos else clave_ciclo(fecha_hoy_chile(), todos_movimientos)
-    )
+    ciclo_seleccionado = request.args.get("ciclo") or clave_ciclo(fecha_hoy_chile(), todos_movimientos)
     if ciclos and ciclo_seleccionado not in {item["valor"] for item in ciclos}:
         ciclo_seleccionado = ciclos[0]["valor"]
     ciclo_etiqueta = next(

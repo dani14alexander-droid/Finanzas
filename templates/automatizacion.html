@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Gastos fijos</title>
     <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='20261128-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='20261129-1') }}">
   </head>
   <body>
     {% include "_navigation.html" %}
@@ -116,7 +116,37 @@
                     </div>
                     <div class="automation-actions">
                       <span class="status status-ok">{{ 'Incluida en pago original' if item.cubierto_por_original else 'Confirmada' }}</span>
-                      <a class="table-action" href="{{ url_for('editar_automatizacion', automatizacion_id=item.id) }}">Editar</a>
+                      <div class="fixed-confirmation-actions">
+                        <a class="table-action" href="{{ url_for('editar_automatizacion', automatizacion_id=item.id) }}">Editar</a>
+                        {% if item.tipo == "Gasto" %}
+                          {% if item.id in anticipadas %}
+                            <a class="table-action fixed-more" href="{{ url_for('resumen', ciclo=proximo_periodo, q=item.descripcion or item.categoria) }}#movimientos" title="Ver confirmación del próximo ciclo" aria-label="Ver confirmación del próximo ciclo de {{ item.descripcion or item.categoria }}">✓</a>
+                          {% else %}
+                            <button class="table-action fixed-more" type="button" popovertarget="acciones-fijo-{{ item.id }}" title="Más acciones" aria-label="Más acciones de {{ item.descripcion or item.categoria }}">⋯</button>
+                            <div class="fixed-more-menu" popover id="acciones-fijo-{{ item.id }}">
+                              <button type="button" popovertarget="acciones-fijo-{{ item.id }}" popovertargetaction="hide" data-open-dialog="anticipar-{{ item.id }}">Confirmar próximo ciclo</button>
+                            </div>
+                            <dialog class="reason-dialog" id="anticipar-{{ item.id }}">
+                              <form method="post" action="{{ url_for('confirmar_automatizacion', automatizacion_id=item.id) }}">
+                                <input type="hidden" name="periodo_destino" value="{{ proximo_periodo }}">
+                                <div>
+                                  <p class="eyebrow">Empieza el {{ proximo_periodo|fecha_corta }}</p>
+                                  <h2>{{ proximo_periodo|etiqueta_ciclo }}</h2>
+                                  <span>{{ item.descripcion or item.categoria }} · {{ item.monto|moneda }}</span>
+                                </div>
+                                <label>
+                                  Fecha real del cobro
+                                  <input type="date" name="fecha" value="{{ hoy }}" min="{{ inicio_periodo }}" max="{{ hoy }}" required>
+                                </label>
+                                <div class="actions">
+                                  <button type="button" class="link-button" data-close-dialog>Cancelar</button>
+                                  <button type="submit">Confirmar</button>
+                                </div>
+                              </form>
+                            </dialog>
+                          {% endif %}
+                        {% endif %}
+                      </div>
                     </div>
                   </div>
                 {% elif item in anuladas %}
@@ -301,6 +331,6 @@
 
     </main>
 
-    <script src="{{ url_for('static', filename='app.js', v='20261107-12') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='20261129-1') }}"></script>
   </body>
 </html>
