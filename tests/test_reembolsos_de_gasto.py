@@ -51,6 +51,34 @@ class ReembolsosDeGastoTest(unittest.TestCase):
         self.assertEqual(self.client.post("/deudas/editar/0", data=self.form | self.vinculo()).status_code, 302)
         self.assertEqual(self.disponible(), disponible + 1000)
 
+    def test_compra_compartida_solo_al_pagar_todos_los_reembolsos(self):
+        base = self.disponible()
+        for persona in ("Primera persona", "Segunda persona"):
+            self.assertEqual(self.client.post("/deudas", data=self.form | self.vinculo() | {
+                "persona": persona, "categoria": "Compra compartida",
+            }).status_code, 302)
+
+        def resumen():
+            return self.client.get("/resumen/movimientos-fecha", query_string={
+                "fecha": self.fecha,
+            }).get_data(as_text=True)
+
+        self.assertEqual([d["categoria"] for d in finanzas.leer_deudas()], ["Cuenta por cobrar"] * 2)
+        self.assertIn("Reembolso pendiente", resumen())
+        self.assertNotIn("Compra compartida", resumen())
+        for deuda_id, importe in ((0, "1000"), (0, "2000"), (1, "3000")):
+            self.assertEqual(self.client.post(f"/deudas/pagar/{deuda_id}", data={
+                "fecha_pago": self.fecha, "monto_pago": importe,
+            }).status_code, 302)
+            deudas = finanzas.leer_deudas()
+            for deuda in deudas:
+                self.assertEqual(deuda["categoria"],
+                                 "Compra compartida" if deuda["estado"] == "Pagada" else "Cuenta por cobrar")
+            self.assertEqual("Compra compartida" in resumen(), all(d["estado"] == "Pagada" for d in deudas))
+        self.assertNotIn("Reembolso pendiente", resumen())
+        self.assertEqual(self.disponible(), base + 6000)
+        self.assertEqual(len(finanzas.leer_movimientos()), 1)
+
     def test_prestamo_normal_y_conversion_de_adelanto_pendiente(self):
         disponible = self.disponible()
         self.assertEqual(self.client.post("/deudas", data=self.form).status_code, 302)
