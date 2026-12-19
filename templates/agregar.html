@@ -106,9 +106,11 @@
           {% endif %}
 
           {% if deudas_compartidas|default([]) %}
-            <section class="shared-purchase-detail" aria-label="Detalle de compra compartida">
+            {% set hay_pendientes = deudas_compartidas|rejectattr("estado", "equalto", "Pagada")|list %}
+            {% set titulo_reembolso = "Reembolsos pendientes" if hay_pendientes else "Detalle de compra compartida" %}
+            <section class="shared-purchase-detail" aria-label="{{ titulo_reembolso }}">
               <div class="shared-purchase-detail-head">
-                <strong>Detalle de compra compartida</strong>
+                <strong>{{ titulo_reembolso }}</strong>
                 <span>{{ deudas_compartidas|length }} {{ 'deuda asociada' if deudas_compartidas|length == 1 else 'deudas asociadas' }}</span>
               </div>
               <ul>
