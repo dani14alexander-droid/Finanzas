@@ -555,7 +555,7 @@ def clasificar_movimientos_cobrar(movimientos):
         deuda.get("ticket_deuda")
         for deuda in leer_deudas()
         if deuda.get("ticket_deuda") and deuda.get("tipo") == "Me deben"
-        and not es_compra_compartida(deuda)
+        and not es_reembolso_de_gasto(deuda)
     }
     for movimiento in movimientos:
         if movimiento.get("ticket_deuda") not in tickets:
@@ -1387,10 +1387,9 @@ def monto_cuota(deuda):
     return float(deuda.get("monto") or 0) / cuotas
 
 
-def es_compra_compartida(deuda):
+def es_reembolso_de_gasto(deuda):
     return (
         deuda.get("tipo") == "Me deben"
-        and deuda.get("categoria", "").strip().lower() == "compra compartida"
         and bool(deuda.get("ticket_gasto_asociado"))
     )
 
@@ -1401,7 +1400,7 @@ def ticket_gasto_por_indice(valor):
     except (TypeError, ValueError):
         return ""
     movimientos = leer_movimientos()
-    if indice < 0 or indice >= len(movimientos) or movimientos[indice].get("tipo") != "Gasto":
+    if not any(gasto["id"] == indice for gasto in gastos_asociables()):
         return ""
     ticket = movimientos[indice].get("ticket_movimiento") or uuid.uuid4().hex
     if movimientos[indice].get("ticket_movimiento") != ticket:
@@ -1423,7 +1422,7 @@ def gastos_asociables():
 def descuentos_compras_compartidas(deudas):
     descuentos = {}
     for deuda in deudas:
-        if not es_compra_compartida(deuda):
+        if not es_reembolso_de_gasto(deuda):
             continue
         monto_pagado = float(deuda.get("monto_pagado") or 0)
         ticket = deuda.get("ticket_gasto_asociado")
@@ -4433,7 +4432,8 @@ def deudas():
         if categoria.lower() in {"prestamo", "préstamo", "prestamo recibido", "préstamo recibido"}:
             categoria = "Cuenta por cobrar" if tipo == "Me deben" else "Deuda"
         modalidad = request.form.get("modalidad", "Simple") if tipo == "Debo" else "Simple"
-        origen_ahorro = tipo == "Me deben" and request.form.get("origen_ahorro") == "1"
+        vincular_gasto = tipo == "Me deben" and request.form.get("gasto_ya_registrado") == "1"
+        origen_ahorro = tipo == "Me deben" and not vincular_gasto and request.form.get("origen_ahorro") == "1"
         if origen_ahorro:
             modalidad = "Ahorro"
         if modalidad not in {"Simple", "Cuotas", "Prestamo", "Ahorro"}:
@@ -4446,8 +4446,10 @@ def deudas():
             cuotas_total = 1
         ticket_deuda = uuid.uuid4().hex
         ticket_gasto_asociado = ""
-        if tipo == "Me deben" and categoria.lower() == "compra compartida":
+        if vincular_gasto:
             ticket_gasto_asociado = ticket_gasto_por_indice(request.form.get("gasto_asociado_id"))
+            if not ticket_gasto_asociado:
+                return Response("Selecciona un gasto registrado para vincular este reembolso.", status=400)
         item = {
             "fecha": request.form.get("fecha", ""),
             "tipo": tipo,
@@ -4468,7 +4470,7 @@ def deudas():
         deudas_lista.append(item)
         escribir_deudas(deudas_lista)
         tipo_origen = None
-        if tipo == "Me deben" and not es_compra_compartida(item):
+        if tipo == "Me deben" and not es_reembolso_de_gasto(item):
             tipo_origen = "Cuenta por cobrar"
         elif tipo == "Debo" and modalidad == "Prestamo":
             tipo_origen = "Ingreso"
@@ -4615,7 +4617,7 @@ def pagar_deuda(deuda_id):
         if abono <= 0 or abono > saldo_actual + 0.009:
             return redirect(url_for("deudas"))
         abono = round(min(abono, saldo_actual), 2)
-        if not es_compra_compartida(item):
+        if not es_reembolso_de_gasto(item):
             tipo_movimiento = "Ahorro" if item["tipo"] == "Me deben" and item.get("modalidad") == "Ahorro" else "Restitución" if item["tipo"] == "Me deben" else "Gasto"
             guardar_movimiento(
                 {
@@ -4674,25 +4676,23 @@ def editar_deuda(deuda_id):
         except ValueError:
             monto_nuevo = -1
         monto_pagado = float(item.get("monto_pagado") or 0)
+        vincular_gasto = tipo == "Me deben" and request.form.get("gasto_ya_registrado") == "1"
+        gasto_elegido = next((gasto for gasto in gastos_asociables()
+                             if str(gasto["id"]) == request.form.get("gasto_asociado_id")), None) if vincular_gasto else None
         error = None
         if not math.isfinite(monto_nuevo) or monto_nuevo <= 0 or monto_nuevo < monto_pagado - 0.009:
             error = "El monto debe ser positivo y no puede ser menor que los abonos ya registrados."
         elif monto_pagado > 0 and tipo != item["tipo"]:
             error = "No se puede cambiar el tipo de una deuda que ya tiene abonos."
-        elif monto_pagado > 0 and es_compra_compartida(item) != (
-            tipo == "Me deben" and categoria.lower() == "compra compartida"
-            and bool(request.form.get("gasto_asociado_id"))
+        elif vincular_gasto and modalidad == "Ahorro":
+            error = "Un préstamo desde ahorros no se puede convertir en un reembolso de gasto."
+        elif vincular_gasto and gasto_elegido is None:
+            error = "Selecciona un gasto registrado para vincular este reembolso."
+        elif monto_pagado > 0 and (
+            es_reembolso_de_gasto(item) != vincular_gasto or
+            (vincular_gasto and gasto_elegido.get("ticket_movimiento") != item.get("ticket_gasto_asociado"))
         ):
-            error = "No se puede cambiar el vínculo de compra compartida después de registrar abonos."
-        elif monto_pagado > 0 and es_compra_compartida(item):
-            try:
-                indice_gasto = int(request.form.get("gasto_asociado_id", ""))
-                movimientos = leer_movimientos()
-                gasto_elegido = movimientos[indice_gasto] if 0 <= indice_gasto < len(movimientos) else {}
-            except ValueError:
-                gasto_elegido = {}
-            if gasto_elegido.get("ticket_movimiento") != item.get("ticket_gasto_asociado"):
-                error = "No se puede cambiar el gasto asociado después de registrar abonos."
+            error = "No se puede cambiar el gasto asociado después de registrar abonos."
         if error:
             return render_template("editar_deuda.html", item=item, gastos_asociables=gastos_asociables(), error=error), 400
 
@@ -4714,8 +4714,7 @@ def editar_deuda(deuda_id):
                 "cuotas_total": cuotas_total,
                 "ticket_gasto_asociado": (
                     ticket_gasto_por_indice(request.form.get("gasto_asociado_id"))
-                    if tipo == "Me deben"
-                    and request.form.get("categoria", "").strip().lower() == "compra compartida"
+                    if vincular_gasto
                     else ""
                 ),
             }
@@ -4730,7 +4729,7 @@ def editar_deuda(deuda_id):
         if actualizar_origen:
             eliminar_movimientos_deuda(ticket, "origen")
         tipo_origen = None
-        if tipo == "Me deben" and not es_compra_compartida(item):
+        if tipo == "Me deben" and not es_reembolso_de_gasto(item):
             tipo_origen = "Cuenta por cobrar"
         elif tipo == "Debo" and modalidad == "Prestamo":
             tipo_origen = "Ingreso"
@@ -5220,7 +5219,7 @@ def exportar_movimientos_ciclo():
         celda.font = Font(bold=True, color="FFFFFF")
         celda.fill = PatternFill("solid", fgColor="C2410C")
     for deuda in leer_deudas():
-        if not es_compra_compartida(deuda):
+        if not es_reembolso_de_gasto(deuda):
             continue
         movimiento = movimientos_por_ticket.get(deuda.get("ticket_gasto_asociado"))
         if not movimiento:
