@@ -359,8 +359,8 @@ document.querySelectorAll("[data-debt-form]").forEach((form) => {
   const mode = form.elements.namedItem("modalidad");
   const modeField = form.querySelector("[data-debt-mode]");
   const installmentsField = form.querySelector("[data-installments]");
-  const category = form.elements.namedItem("categoria");
-  const categoryPicker = form.querySelector(".category-picker");
+  const existingExpense = form.elements.namedItem("gasto_ya_registrado");
+  const existingExpenseField = form.querySelector("[data-existing-expense]");
   const sharedExpenseField = form.querySelector("[data-shared-expense]");
   const sharedExpenseSelect = form.elements.namedItem("gasto_asociado_id");
   const savingsFunding = form.elements.namedItem("origen_ahorro");
@@ -371,23 +371,24 @@ document.querySelectorAll("[data-debt-form]").forEach((form) => {
     const hasInstallments = isPayable && mode.value === "Cuotas";
     modeField.hidden = !isPayable;
     installmentsField.hidden = !hasInstallments;
-    if (savingsFundingField) savingsFundingField.hidden = isPayable;
-    if (savingsFunding) savingsFunding.disabled = isPayable;
-    const isSharedExpense =
-      type.value === "Me deben" &&
-      category.value.trim().toLocaleLowerCase("es") === "compra compartida";
+    const canLink = !isPayable && !form.hasAttribute("data-funded-by-savings");
+    if (existingExpenseField) existingExpenseField.hidden = !canLink;
+    if (existingExpense) existingExpense.disabled = !canLink;
+    const isSharedExpense = canLink && Boolean(existingExpense?.checked);
+    if (savingsFundingField) savingsFundingField.hidden = isPayable || isSharedExpense;
+    if (savingsFunding) savingsFunding.disabled = isPayable || isSharedExpense;
     if (sharedExpenseField) {
       sharedExpenseField.hidden = !isSharedExpense;
     }
     if (sharedExpenseSelect) {
       sharedExpenseSelect.disabled = !isSharedExpense;
+      sharedExpenseSelect.required = isSharedExpense;
     }
   };
 
   type.addEventListener("change", updateDebtFields);
   mode.addEventListener("change", updateDebtFields);
-  category?.addEventListener("input", updateDebtFields);
-  categoryPicker?.addEventListener("change", updateDebtFields);
+  existingExpense?.addEventListener("change", updateDebtFields);
   updateDebtFields();
 });
 
