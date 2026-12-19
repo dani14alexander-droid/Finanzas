@@ -19,6 +19,8 @@
       {% endif %}
       {% if item.es_compra_compartida %}
         <span class="movement-badge movement-badge-shared">Compra compartida</span>
+      {% elif item.reembolso_pendiente %}
+        <span class="movement-badge">Reembolso pendiente</span>
       {% endif %}
     </td>
     <td class="{{ 'positive' if item.tipo in ['Ingreso', 'Restitución'] else 'saving' if item.tipo == 'Ahorro' else 'negative' }}">
