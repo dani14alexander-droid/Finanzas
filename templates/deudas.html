@@ -75,15 +75,20 @@
             </label>
             {% include "_categorias_datalist.html" %}
 
+            <label data-existing-expense >
+              <span><input type="checkbox" name="gasto_ya_registrado" value="1" > El gasto ya está registrado</span>
+              <small>Vincula el gasto original para que el reembolso no se cuente como otra salida.</small>
+            </label>
+
             <label data-shared-expense hidden>
-              Gasto asociado (compra compartida)
+              Gasto registrado
               <select name="gasto_asociado_id">
-                <option value="">Sin asociar</option>
+                <option value="">Selecciona el gasto</option>
                 {% for gasto in gastos_asociables %}
                   <option value="{{ gasto.id }}">{{ gasto.fecha|fecha_corta }} · {{ gasto.categoria }} · {{ gasto.descripcion or 'Sin descripción' }} · {{ gasto.monto|moneda }}</option>
                 {% endfor %}
               </select>
-              <small>Se descontará del gasto únicamente cuando la deuda se marque pagada.</small>
+              <small>Cada abono reduce el gasto neto cuando lo registras.</small>
             </label>
 
             <label data-loan-savings>
@@ -200,6 +205,6 @@
 
     <script id="deudas-persona-data" type="application/json">{{ grafico_personas_data|tojson }}</script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='app.js', v='20261108-15') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='20261219-1') }}"></script>
   </body>
 </html>
