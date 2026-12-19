@@ -182,7 +182,7 @@ CATEGORIAS_PREDEFINIDAS = {
         "Transporte",
     ],
     "Ahorro": ["Ahorro", "Inversión", "Fondo de emergencia", "Balance"],
-    "Me deben": ["Cuenta por cobrar", "Adelanto", "Compra compartida"],
+    "Me deben": ["Cuenta por cobrar", "Adelanto"],
     "Debo": ["Deuda", "Tarjeta", "Adelanto"],
 }
 MESES = [
@@ -915,6 +915,7 @@ def leer_deudas():
                     if item["categoria"].strip().lower() == "prestamo":
                         item["categoria"] = "Cuenta por cobrar" if item["tipo"] == "Me deben" else "Deuda"
                     item["id"] = indice
+                    actualizar_categoria_reembolso(item)
                     deudas.append(item)
                 return deudas
 
@@ -947,6 +948,7 @@ def leer_deudas():
                 item["monto_pagado"] = monto_cuota(item) * item["cuotas_pagadas"]
             if (item.get("categoria") or "").strip().lower() == "prestamo":
                 item["categoria"] = "Cuenta por cobrar" if item["tipo"] == "Me deben" else "Deuda"
+            actualizar_categoria_reembolso(item)
             deudas.append(item)
     return deudas
 
@@ -1392,6 +1394,15 @@ def es_reembolso_de_gasto(deuda):
         deuda.get("tipo") == "Me deben"
         and bool(deuda.get("ticket_gasto_asociado"))
     )
+
+
+def actualizar_categoria_reembolso(deuda):
+    if not es_reembolso_de_gasto(deuda):
+        return
+    if deuda.get("estado") == "Pagada":
+        deuda["categoria"] = "Compra compartida"
+    elif (deuda.get("categoria") or "").strip().casefold() == "compra compartida":
+        deuda["categoria"] = "Cuenta por cobrar"
 
 
 def ticket_gasto_por_indice(valor):
@@ -4467,6 +4478,7 @@ def deudas():
             "ticket_gasto_asociado": ticket_gasto_asociado,
         }
         deudas_lista = leer_deudas()
+        actualizar_categoria_reembolso(item)
         deudas_lista.append(item)
         escribir_deudas(deudas_lista)
         tipo_origen = None
@@ -4635,6 +4647,7 @@ def pagar_deuda(deuda_id):
         if item.get("modalidad") == "Cuotas":
             item["cuotas_pagadas"] = min(int(item["monto_pagado"] / max(monto_cuota(item), 0.01)), int(item.get("cuotas_total") or 1))
         item["fecha_pago"] = fecha_pago
+        actualizar_categoria_reembolso(item)
         deudas_lista[deuda_id] = item
         escribir_deudas(deudas_lista)
     return redirect(url_for("deudas"))
@@ -4720,6 +4733,7 @@ def editar_deuda(deuda_id):
             }
         )
         item["estado"] = "Pagada" if item["monto_pagado"] >= float(item["monto"]) - 0.009 else "Pendiente"
+        actualizar_categoria_reembolso(item)
         if item.get("modalidad") == "Cuotas" and float(item["monto"]) > 0:
             item["cuotas_pagadas"] = min(int(item["monto_pagado"] / monto_cuota(item)), cuotas_total)
         deudas_lista[deuda_id] = item
@@ -4849,7 +4863,11 @@ def filtrar_movimientos_resumen(movimientos, busqueda, filtro_tipo):
 
 
 def preparar_filas_resumen(movimientos, deudas, todos_movimientos):
-    compartidas = deudas_compartidas_por_gasto(deudas)
+    asociadas = deudas_compartidas_por_gasto(deudas)
+    compras_compartidas = {
+        ticket for ticket, vinculadas in asociadas.items()
+        if all(deuda.get("estado") == "Pagada" for deuda in vinculadas)
+    }
     por_ticket = {item.get("ticket_deuda"): item["id"] for item in deudas if item.get("ticket_deuda")}
     devoluciones_por_gasto = {}
     for item in todos_movimientos:
@@ -4866,7 +4884,9 @@ def preparar_filas_resumen(movimientos, deudas, todos_movimientos):
         ),
         "es_devolucion": es_devolucion(item),
         "deuda_id": por_ticket.get(item.get("ticket_deuda")),
-        "es_compra_compartida": bool(compartidas.get(item.get("ticket_movimiento", ""))),
+        "es_compra_compartida": item.get("ticket_movimiento") in compras_compartidas,
+        "reembolso_pendiente": item.get("ticket_movimiento") in asociadas
+        and item.get("ticket_movimiento") not in compras_compartidas,
     } for item in movimientos]
 
 
@@ -5219,7 +5239,7 @@ def exportar_movimientos_ciclo():
         celda.font = Font(bold=True, color="FFFFFF")
         celda.fill = PatternFill("solid", fgColor="C2410C")
     for deuda in leer_deudas():
-        if not es_reembolso_de_gasto(deuda):
+        if not es_reembolso_de_gasto(deuda) or deuda.get("estado") != "Pagada":
             continue
         movimiento = movimientos_por_ticket.get(deuda.get("ticket_gasto_asociado"))
         if not movimiento:
