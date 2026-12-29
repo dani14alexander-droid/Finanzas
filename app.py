@@ -1363,6 +1363,9 @@ def periodo_movimiento_ciclo(valor, movimientos=None):
 def periodo_item_ciclo(movimiento, movimientos=None):
     periodo_forzado = (movimiento.get("periodo_forzado") or "").strip()
     if periodo_forzado:
+        fecha_forzada = fecha_movimiento(periodo_forzado)
+        if fecha_forzada and movimientos is not None:
+            return inicio_ciclo_mes(fecha_forzada, movimientos).isoformat()
         return periodo_forzado
     return periodo_movimiento_ciclo(movimiento.get("fecha", ""), movimientos)
 
@@ -1643,9 +1646,20 @@ def eliminar_movimientos_deuda(ticket, origen=None):
         escribir_movimientos(filtrados)
 
 
+def inicio_ciclo_mes(mes, movimientos):
+    """Usa la fecha real del sueldo del mes o su fecha prevista si falta."""
+    fechas = [
+        fecha for item in movimientos
+        if es_sueldo(item)
+        and (fecha := fecha_movimiento(item.get("fecha", "")))
+        and (fecha.year, fecha.month) == (mes.year, mes.month)
+    ]
+    return min(fechas) if fechas else fecha_movimiento(penultimo_dia_habil_mes(mes))
+
+
 def saldo_ciclo_anterior(movimientos, fecha_inicio):
     mes_anterior = sumar_meses(date(fecha_inicio.year, fecha_inicio.month, 1), -1)
-    inicio_anterior = fecha_movimiento(penultimo_dia_habil_mes(mes_anterior))
+    inicio_anterior = inicio_ciclo_mes(mes_anterior, movimientos)
     return disponible_ciclo_desde_inicio(movimientos, inicio_anterior)
 
 
@@ -1657,12 +1671,12 @@ def disponible_ciclo_desde_inicio(movimientos, inicio, cache=None):
         return cache[clave]
 
     proximo_mes = sumar_meses(inicio, 1)
-    fin = fecha_movimiento(penultimo_dia_habil_mes(proximo_mes)) - timedelta(days=1)
+    fin = inicio_ciclo_mes(proximo_mes, movimientos) - timedelta(days=1)
     items = [
         item
         for item in movimientos
         if (
-            item.get("periodo_forzado") == inicio.isoformat()
+            (item.get("periodo_forzado") and periodo_item_ciclo(item, movimientos) == inicio.isoformat())
             or (
                 not item.get("periodo_forzado")
                 and (fecha := fecha_movimiento(item.get("fecha", "")))
@@ -1682,7 +1696,7 @@ def disponible_ciclo_desde_inicio(movimientos, inicio, cache=None):
         return 0
 
     mes_mas_antiguo = sumar_meses(date(inicio.year, inicio.month, 1), -1)
-    inicio_anterior = fecha_movimiento(penultimo_dia_habil_mes(mes_mas_antiguo))
+    inicio_anterior = inicio_ciclo_mes(mes_mas_antiguo, movimientos)
     saldo_anterior = disponible_ciclo_desde_inicio(movimientos, inicio_anterior, cache)
     descuentos_compartidos = descuentos_compras_compartidas(leer_deudas())
     subgastos_agrupados = subgastos_por_movimiento()
@@ -1710,7 +1724,7 @@ def disponible_ciclo_desde_inicio(movimientos, inicio, cache=None):
 
 def ciclo_anterior_tiene_informacion(movimientos, inicio):
     mes_anterior = sumar_meses(date(inicio.year, inicio.month, 1), -1)
-    inicio_anterior = fecha_movimiento(penultimo_dia_habil_mes(mes_anterior))
+    inicio_anterior = inicio_ciclo_mes(mes_anterior, movimientos)
     fin_anterior = inicio - timedelta(days=1)
     return any(
         (fecha := fecha_movimiento(item.get("fecha", "")))
@@ -1767,7 +1781,7 @@ def rango_ciclo(clave, movimientos):
     fecha_inicio = fecha_movimiento(clave)
     if fecha_inicio:
         proximo_mes = sumar_meses(fecha_inicio, 1)
-        fecha_fin = fecha_movimiento(penultimo_dia_habil_mes(proximo_mes))
+        fecha_fin = inicio_ciclo_mes(proximo_mes, movimientos)
         return fecha_inicio, fecha_fin - timedelta(days=1)
 
     try:
@@ -1794,7 +1808,7 @@ def opciones_ciclos(movimientos):
         cursor = date(fechas_ciclo[0].year, fechas_ciclo[0].month, 1)
         ultimo = date(fechas_ciclo[-1].year, fechas_ciclo[-1].month, 1)
         while cursor <= ultimo:
-            claves.add(penultimo_dia_habil_mes(cursor))
+            claves.add(inicio_ciclo_mes(cursor, movimientos).isoformat())
             cursor = sumar_meses(cursor, 1)
 
     if not claves:
@@ -1804,7 +1818,7 @@ def opciones_ciclos(movimientos):
             if (fecha := fecha_movimiento(item.get("fecha", "")))
         }
 
-    claves.update(item["periodo_forzado"] for item in movimientos if item.get("periodo_forzado"))
+    claves.update(periodo_item_ciclo(item, movimientos) for item in movimientos if item.get("periodo_forzado"))
     opciones = []
     for clave in sorted(claves, reverse=True):
         inicio, fin = rango_ciclo(clave, movimientos)
@@ -2775,7 +2789,7 @@ def calcular_dashboard(filtrar_periodo=False):
             item
             for item in movimientos
             if (
-                item.get("periodo_forzado") == periodo_inicio.isoformat()
+                (item.get("periodo_forzado") and periodo_item_ciclo(item, todos_movimientos_dashboard) == periodo_inicio.isoformat())
                 or (
                     not item.get("periodo_forzado")
                     and (fecha := fecha_movimiento(item["fecha"]))
@@ -5293,3 +5307,4 @@ def exportar_movimientos_ciclo():
 if __name__ == "__main__":
     asegurar_csv()
     app.run(debug=True)
+
