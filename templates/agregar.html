@@ -68,6 +68,18 @@
             <input type="number" name="monto" min="0" step="1" inputmode="numeric" value="{{ movimiento.monto if movimiento else '' }}" required>
           </label>
 
+          <label>
+            Cuenta o medio de pago
+            {% set cuenta_actual = movimiento.cuenta if movimiento else '' %}
+            <select name="cuenta">
+              <option value="" {{ 'selected' if not cuenta_actual else '' }}>Pendiente de asignar</option>
+              <option value="No aplica" {{ 'selected' if cuenta_actual == 'No aplica' else '' }}>No aplica</option>
+              {% for cuenta in cuentas_disponibles %}
+                <option value="{{ cuenta }}" {{ 'selected' if cuenta_actual == cuenta else '' }}>{{ cuenta }}</option>
+              {% endfor %}
+            </select>
+          </label>
+
           {% if devoluciones|default([]) or es_abono_devolucion %}
             <section class="shared-purchase-detail" aria-label="Detalle de devolución">
               <div class="shared-purchase-detail-head">
@@ -246,3 +258,4 @@
     <script src="{{ url_for('static', filename='app.js', v='20261129-aviso') }}"></script>
   </body>
 </html>
+
