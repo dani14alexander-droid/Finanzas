@@ -16,6 +16,7 @@ import os
 import re
 import uuid
 from threading import Lock
+from cuentas import CUENTAS, INICIO_CUENTAS, calcular_saldos_cuentas
 
 try:
     import psycopg
@@ -98,7 +99,7 @@ LOCK_CONFIRMACIONES_FIJAS = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
-    "ticket_gasto_devuelto", "desglose_categorias",
+    "ticket_gasto_devuelto", "desglose_categorias", "cuenta",
 ]
 AUTOMATIZACION_COLUMNAS = [
     "tipo",
@@ -375,6 +376,11 @@ def asegurar_db():
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS grupo_segmentacion TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_gasto_devuelto TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS desglose_categorias TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS cuenta TEXT NOT NULL DEFAULT ''")
+            cursor.execute("CREATE TABLE IF NOT EXISTS saldos_iniciales_cuenta (cuenta TEXT PRIMARY KEY, saldo DOUBLE PRECISION NOT NULL DEFAULT 0)")
+            cursor.execute("CREATE TABLE IF NOT EXISTS traspasos_cuenta (id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL, origen TEXT NOT NULL, destino TEXT NOT NULL, monto DOUBLE PRECISION NOT NULL CHECK (monto > 0), descripcion TEXT NOT NULL DEFAULT '', operacion TEXT NOT NULL UNIQUE)")
+            cursor.execute("ALTER TABLE saldos_iniciales_cuenta ENABLE ROW LEVEL SECURITY")
+            cursor.execute("ALTER TABLE traspasos_cuenta ENABLE ROW LEVEL SECURITY")
             cursor.execute("ALTER TABLE subgastos_efectivo ADD COLUMN IF NOT EXISTS fecha TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS modalidad TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE deudas ADD COLUMN IF NOT EXISTS cuotas_total INTEGER NOT NULL DEFAULT 1")
@@ -524,7 +530,7 @@ def leer_movimientos():
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute(
-                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias FROM movimientos ORDER BY id"
+                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta FROM movimientos ORDER BY id"
                 )
                 movimientos = []
                 for indice, fila in enumerate(cursor.fetchall()):
@@ -597,8 +603,8 @@ def escribir_movimientos(movimientos):
                 cursor.execute("TRUNCATE movimientos RESTART IDENTITY")
                 cursor.executemany(
                     """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -615,6 +621,7 @@ def escribir_movimientos(movimientos):
                             movimiento.get("grupo_segmentacion", ""),
                             movimiento.get("ticket_gasto_devuelto", ""),
                             movimiento.get("desglose_categorias", ""),
+                            movimiento.get("cuenta", ""),
                         )
                         for movimiento in movimientos
                     ],
@@ -632,8 +639,8 @@ def escribir_movimientos(movimientos):
 def insertar_movimiento_db(cursor, movimiento):
     cursor.execute(
         """
-        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             movimiento.get("fecha", ""),
@@ -649,6 +656,7 @@ def insertar_movimiento_db(cursor, movimiento):
             movimiento.get("grupo_segmentacion", ""),
             movimiento.get("ticket_gasto_devuelto", ""),
             movimiento.get("desglose_categorias", ""),
+            movimiento.get("cuenta", ""),
         ),
     )
 
@@ -1044,6 +1052,7 @@ def inyectar_categorias():
     return {
         "categorias_existentes": categorias_existentes(),
         "lista_categoria_para_tipo": lista_categoria_para_tipo,
+        "cuentas_disponibles": CUENTAS,
     }
 @invalida_lecturas
 def escribir_deudas(deudas):
@@ -2437,7 +2446,7 @@ def guardar_cambio_registro_fijo(movimientos, automatizaciones, movimiento_id, a
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute("LOCK TABLE movimientos, automatizaciones IN EXCLUSIVE MODE")
-                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
+                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
                 fila_mov = cursor.fetchone()
                 cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
                 fila_fijo = cursor.fetchone()
@@ -3209,6 +3218,156 @@ def calcular_planificacion():
     }
 
 
+def cuenta_formulario(actual=""):
+    cuenta = request.form.get("cuenta", actual).strip()
+    if cuenta not in ("", "No aplica", *CUENTAS):
+        raise ValueError("Cuenta no válida")
+    return cuenta
+
+
+def leer_datos_cuentas():
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("SELECT cuenta, saldo FROM saldos_iniciales_cuenta")
+            iniciales = {r["cuenta"]: float(r["saldo"]) for r in cursor.fetchall()}
+            cursor.execute("SELECT id, fecha, origen, destino, monto, descripcion FROM traspasos_cuenta ORDER BY fecha DESC, id DESC")
+            traspasos = [dict(r) for r in cursor.fetchall()]
+        return iniciales, traspasos
+    archivo = DATA_DIR / "cuentas.json"
+    if archivo.exists():
+        datos = json.loads(archivo.read_text(encoding="utf-8"))
+        return datos.get("iniciales", {}), datos.get("traspasos", [])
+    return {}, []
+
+
+def escribir_datos_cuentas_local(iniciales, traspasos):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    archivo = DATA_DIR / "cuentas.json"
+    temporal = DATA_DIR / ("cuentas-" + uuid.uuid4().hex + ".tmp")
+    temporal.write_text(json.dumps({"iniciales": iniciales, "traspasos": traspasos}, ensure_ascii=False), encoding="utf-8")
+    temporal.replace(archivo)
+
+
+def huella_cuenta_movimiento(item):
+    campos = ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_movimiento", "cuenta")
+    return hashlib.sha256(json.dumps([item.get(c, "") for c in campos], ensure_ascii=False).encode()).hexdigest()
+
+
+@app.route("/cuentas")
+def cuentas():
+    movimientos = leer_movimientos()
+    iniciales, traspasos = leer_datos_cuentas()
+    saldos, disponible, pendientes = calcular_saldos_cuentas(iniciales, movimientos, traspasos, fecha_hoy_chile().isoformat(), subgastos_por_movimiento())
+    visibles = [m for m in movimientos if INICIO_CUENTAS <= m.get("fecha", "") <= fecha_hoy_chile().isoformat()]
+    return render_template("cuentas.html", cuentas=CUENTAS, iniciales=iniciales, saldos=saldos,
+                           disponible=disponible, pendientes=pendientes, movimientos=reversed(visibles),
+                           traspasos=traspasos, inicio=INICIO_CUENTAS, hoy=fecha_hoy_chile().isoformat(), operacion=uuid.uuid4().hex,
+                           huella_cuenta_movimiento=huella_cuenta_movimiento)
+
+
+@app.route("/cuentas/saldo-inicial", methods=["POST"])
+def guardar_saldo_inicial_cuenta():
+    cuenta = request.form.get("cuenta", "")
+    try:
+        saldo = Decimal(request.form.get("saldo", ""))
+        if cuenta not in CUENTAS or not saldo.is_finite() or saldo != saldo.to_integral_value():
+            raise ValueError()
+    except (ValueError, InvalidOperation):
+        return Response("Ingresa una cuenta y un saldo entero válido.", status=400)
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("INSERT INTO saldos_iniciales_cuenta (cuenta, saldo) VALUES (%s, %s) ON CONFLICT (cuenta) DO UPDATE SET saldo = EXCLUDED.saldo", (cuenta, int(saldo)))
+    else:
+        iniciales, traspasos = leer_datos_cuentas()
+        iniciales[cuenta] = int(saldo)
+        escribir_datos_cuentas_local(iniciales, traspasos)
+    return redirect(url_for("cuentas"))
+
+
+@app.route("/cuentas/asignar/<int:movimiento_id>", methods=["POST"])
+@invalida_lecturas
+def asignar_cuenta(movimiento_id):
+    movimientos = leer_movimientos()
+    if not 0 <= movimiento_id < len(movimientos):
+        return Response("Movimiento no encontrado.", status=404)
+    item = movimientos[movimiento_id]
+    if request.form.get("huella") != huella_cuenta_movimiento(item):
+        return Response("El movimiento cambió; recarga la página y vuelve a intentarlo.", status=409)
+    try:
+        cuenta = cuenta_formulario()
+    except ValueError:
+        return Response("Cuenta no válida.", status=400)
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            columnas = ", ".join(COLUMNAS)
+            cursor.execute(f"SELECT id, {columnas} FROM movimientos WHERE id = (SELECT id FROM movimientos ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE", (movimiento_id,))
+            fila = cursor.fetchone()
+            # Los préstamos pueden tener un tipo derivado para mostrarse; los
+            # demás campos siguen identificando inequívocamente el registro.
+            campos = [c for c in COLUMNAS if c not in ("tipo", "categoria")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else COLUMNAS
+            if not fila or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
+                return Response("El movimiento cambió; recarga la página.", status=409)
+            cursor.execute("UPDATE movimientos SET cuenta = %s WHERE id = %s", (cuenta, fila["id"]))
+    else:
+        # Conservar los tipos originales del CSV, incluso para préstamos cuya
+        # clasificación visible se calcula al leerlos.
+        asegurar_csv()
+        with CSV_PATH.open(newline="", encoding="utf-8") as archivo:
+            filas = list(csv.DictReader(archivo))
+        if movimiento_id >= len(filas):
+            return Response("El movimiento cambió; recarga la página.", status=409)
+        filas[movimiento_id]["cuenta"] = cuenta
+        with CSV_PATH.open("w", newline="", encoding="utf-8") as archivo:
+            escritor = csv.DictWriter(archivo, fieldnames=COLUMNAS)
+            escritor.writeheader()
+            escritor.writerows(filas)
+    return redirect(url_for("cuentas") + "#movimientos")
+
+
+@app.route("/cuentas/traspaso", methods=["POST"])
+def crear_traspaso_cuenta():
+    fecha = request.form.get("fecha", "")
+    origen = request.form.get("origen", "")
+    destino = request.form.get("destino", "")
+    operacion = request.form.get("operacion", "")
+    try:
+        monto = Decimal(request.form.get("monto", ""))
+        if (not re.fullmatch(r"[0-9a-f]{32}", operacion) or not fecha_movimiento(fecha) or not INICIO_CUENTAS <= fecha <= fecha_hoy_chile().isoformat()
+                or origen not in CUENTAS or destino not in CUENTAS or origen == destino
+                or not monto.is_finite() or monto <= 0 or monto != monto.to_integral_value()):
+            raise ValueError()
+    except (ValueError, InvalidOperation):
+        return Response("Revisa la fecha, las cuentas y el monto del traspaso.", status=400)
+    descripcion = request.form.get("descripcion", "").strip()
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("INSERT INTO traspasos_cuenta (fecha, origen, destino, monto, descripcion, operacion) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (operacion) DO NOTHING", (fecha, origen, destino, int(monto), descripcion, operacion))
+    else:
+        iniciales, traspasos = leer_datos_cuentas()
+        if not any(t.get("operacion") == operacion for t in traspasos):
+            traspasos.append({"id": uuid.uuid4().hex, "fecha": fecha, "origen": origen, "destino": destino, "monto": int(monto), "descripcion": descripcion, "operacion": operacion})
+        escribir_datos_cuentas_local(iniciales, traspasos)
+    return redirect(url_for("cuentas") + "#traspasos")
+
+
+@app.route("/cuentas/traspaso/<identificador>/eliminar", methods=["POST"])
+def eliminar_traspaso_cuenta(identificador):
+    if usar_base_datos():
+        if not identificador.isdecimal():
+            return Response("Traspaso no válido.", status=400)
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("DELETE FROM traspasos_cuenta WHERE id = %s", (int(identificador),))
+    else:
+        iniciales, traspasos = leer_datos_cuentas()
+        escribir_datos_cuentas_local(iniciales, [t for t in traspasos if str(t.get("id")) != identificador])
+    return redirect(url_for("cuentas") + "#traspasos")
+
+
 @app.route("/")
 def index():
     datos = calcular_dashboard(filtrar_periodo=True)
@@ -3431,6 +3590,7 @@ def agregar():
             "categoria": request.form.get("categoria", "").strip(),
             "descripcion": request.form.get("descripcion", "").strip(),
             "monto": float(request.form.get("monto", 0) or 0),
+            "cuenta": cuenta_formulario(),
         }
         try:
             guardar_desglose_formulario(movimiento)
@@ -3467,6 +3627,7 @@ def agregar_por_tipo(tipo):
             "categoria": request.form.get("categoria", "").strip(),
             "descripcion": request.form.get("descripcion", "").strip(),
             "monto": float(request.form.get("monto", 0) or 0),
+            "cuenta": cuenta_formulario(),
         }
         try:
             guardar_desglose_formulario(movimiento)
@@ -3672,6 +3833,7 @@ def editar(movimiento_id):
                 "ticket_fijo": movimiento.get("ticket_fijo", ""),
             "grupo_segmentacion": movimiento.get("grupo_segmentacion", ""),
             "ticket_gasto_devuelto": movimiento.get("ticket_gasto_devuelto", ""),
+            "cuenta": cuenta_formulario(movimiento.get("cuenta", "")),
         }
         actualizado = movimientos[movimiento_id]
         try:

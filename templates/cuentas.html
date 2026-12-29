@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Finanzas · Cuentas</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='20261129-1') }}">
+</head>
+<body>
+{% include "_navigation.html" %}
+<main class="container">
+  <p class="eyebrow">CUENTAS Y MEDIOS DE PAGO</p>
+  <h1>Disponible por cuenta</h1>
+  <p>Los saldos parten el {{ inicio|fecha_corta }}. Ingresa el saldo que tenía cada cuenta al iniciar ese día y asigna los movimientos desde entonces.</p>
+  <p>Los movimientos pendientes no se incluyen en los saldos. «No aplica» los excluye de forma explícita.</p>
+  {% if pendientes %}<p class="filter-error">Hay {{ pendientes|length }} movimientos pendientes de asignar. Los saldos son parciales hasta revisarlos.</p>{% endif %}
+  <section class="stats stats-wide" aria-label="Saldos de cuentas">
+    {% for cuenta in cuentas %}
+    <article>
+      <span>{{ 'Deuda CMR' if cuenta == 'CMR' else cuenta }}</span><strong>{{ saldos[cuenta]|moneda }}</strong>
+      <form action="{{ url_for('guardar_saldo_inicial_cuenta') }}" method="post" class="form">
+        <input type="hidden" name="cuenta" value="{{ cuenta }}">
+        <label>Saldo inicial {{ '(deuda)' if cuenta == 'CMR' else '' }}
+          <input type="number" name="saldo" step="1" value="{{ iniciales.get(cuenta, 0)|int }}" required>
+        </label>
+        <button type="submit">Guardar saldo inicial</button>
+      </form>
+    </article>
+    {% endfor %}
+  </section>
+  <section class="panel"><h2>Disponible en cuentas</h2><p class="big-number">{{ disponible|moneda }}</p><p>No incluye el cupo ni la deuda CMR. Los saldos de cuenta son independientes del presupuesto por ciclo.</p></section>
+  <section class="panel section-gap" id="traspasos">
+    <h2>Traspasos y pagos de tarjeta</h2>
+    <p>Registra aquí movimientos entre cuentas, retiros y pagos de CMR. No se suman como gasto en el presupuesto. Si un retiro o pago ya existe como movimiento, márcalo «No aplica» en cuentas para evitar contarlo dos veces. Los consumos detallados de un retiro excluido se descuentan de Efectivo.</p>
+    <form action="{{ url_for('crear_traspaso_cuenta') }}" method="post" class="form">
+      <input type="hidden" name="operacion" value="{{ operacion }}">
+      <label>Fecha<input name="fecha" type="date" min="{{ inicio }}" max="{{ hoy }}" value="{{ hoy }}" required></label>
+      <label>Desde<select name="origen" required><option value="">Selecciona</option>{% for c in cuentas %}<option>{{ c }}</option>{% endfor %}</select></label>
+      <label>Hacia<select name="destino" required><option value="">Selecciona</option>{% for c in cuentas %}<option>{{ c }}</option>{% endfor %}</select></label>
+      <label>Monto<input name="monto" type="number" min="1" step="1" required></label>
+      <label>Descripción<input name="descripcion" type="text"></label>
+      <button type="submit">Guardar traspaso</button>
+    </form>
+    {% if traspasos %}<h3>Traspasos registrados</h3><ul>{% for t in traspasos %}<li>{{ t.fecha|fecha_corta }} · {{ t.origen }} → {{ t.destino }} · {{ t.monto|moneda }}{% if t.descripcion %} · {{ t.descripcion }}{% endif %}
+      <form action="{{ url_for('eliminar_traspaso_cuenta', identificador=t.id) }}" method="post" onsubmit="return confirm('¿Eliminar este traspaso?')"><button type="submit">Eliminar</button></form>
+    </li>{% endfor %}</ul>{% endif %}
+  </section>
+  <section class="panel section-gap" id="movimientos">
+    <h2>Asignar movimientos</h2><p>Incluye movimientos desde el 27 de noviembre. Usa «No aplica» para excluir un movimiento del cálculo de cuentas.</p>
+    <label>Buscar categoría o descripción <input type="search" id="buscar-movimiento"></label>
+    <label>Filtrar cuenta <select id="filtrar-cuenta"><option value="todas">Todas</option><option value="">Pendientes</option><option>No aplica</option>{% for c in cuentas %}<option>{{ c }}</option>{% endfor %}</select></label>
+    <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Categoría</th><th>Descripción</th><th>Monto</th><th>Cuenta</th></tr></thead><tbody>
+      {% for m in movimientos %}<tr data-fila-movimiento data-cuenta="{{ m.cuenta }}" data-texto="{{ m.categoria }} {{ m.descripcion }}"><td>{{ m.fecha|fecha_corta }}</td><td>{{ m.tipo }}</td><td>{{ m.categoria }}</td><td>{{ m.descripcion or m.categoria }}</td><td>{{ m.monto|moneda }}</td><td>
+        <form action="{{ url_for('asignar_cuenta', movimiento_id=m.id) }}" method="post">
+          <input type="hidden" name="huella" value="{{ huella_cuenta_movimiento(m) }}">
+          <select name="cuenta" aria-label="Cuenta de {{ m.descripcion or m.categoria }}">
+            <option value="" {{ 'selected' if not m.cuenta else '' }}>Pendiente</option>
+            <option value="No aplica" {{ 'selected' if m.cuenta == 'No aplica' else '' }}>No aplica</option>
+            {% for c in cuentas %}<option value="{{ c }}" {{ 'selected' if m.cuenta == c else '' }}>{{ c }}</option>{% endfor %}
+          </select><button type="submit">Guardar</button>
+        </form></td></tr>{% else %}<tr><td colspan="6">No hay movimientos en este período.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+</main>
+<script>
+  const buscador = document.getElementById('buscar-movimiento');
+  const filtro = document.getElementById('filtrar-cuenta');
+  function filtrar() {
+    const texto = buscador.value.trim().toLocaleLowerCase('es');
+    document.querySelectorAll('[data-fila-movimiento]').forEach(fila => {
+      fila.hidden = !(fila.dataset.texto.toLocaleLowerCase('es').includes(texto) && (filtro.value === 'todas' || fila.dataset.cuenta === filtro.value));
+    });
+  }
+  buscador.addEventListener('input', filtrar);
+  filtro.addEventListener('change', filtrar);
+</script>
+</body></html>
