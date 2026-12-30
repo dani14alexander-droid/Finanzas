@@ -78,6 +78,15 @@
             </label>
 
             <label>
+              Cuenta o medio de pago
+              <select name="cuenta">
+                <option value="">Pendiente de asignar</option>
+                <option value="No aplica">No aplica</option>
+                {% for cuenta in cuentas_disponibles %}<option value="{{ cuenta }}">{{ cuenta }}</option>{% endfor %}
+              </select>
+            </label>
+
+            <label>
               Dia del mes
               <input type="number" name="dia_mes" min="1" max="31" value="1" required>
             </label>
@@ -111,7 +120,7 @@
                     <div>
                       <strong>{{ item.descripcion or "Sin descripcion" }}</strong>
                       {% if item.vigencia_meses %}<span>Pagados: {{ item.meses_pagados_actuales }} de {{ item.vigencia_meses }} meses</span>{% endif %}
-                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }}</span>
+                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }} · {{ item.cuenta or 'Cuenta pendiente' }}</span>
                       <b class="{{ 'saving' if item.tipo == 'Ahorro' else 'negative' }}">{{ item.monto|moneda }}</b>
                     </div>
                     <div class="automation-actions">
@@ -154,7 +163,7 @@
                     <div>
                       <strong>{{ item.descripcion or "Sin descripcion" }}</strong>
                       {% if item.vigencia_meses %}<span>Pagados: {{ item.meses_pagados_actuales }} de {{ item.vigencia_meses }} meses</span>{% endif %}
-                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }}</span>
+                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }} · {{ item.cuenta or 'Cuenta pendiente' }}</span>
                       <span>Razon: {{ item.razon_anulado }}</span>
                       <b class="{{ 'saving' if item.tipo == 'Ahorro' else 'negative' }}">{{ item.monto|moneda }}</b>
                     </div>
@@ -171,7 +180,7 @@
                     <div>
                       <strong>{{ item.descripcion or "Sin descripcion" }}</strong>
                       {% if item.vigencia_meses %}<span>Pagados: {{ item.meses_pagados_actuales }} de {{ item.vigencia_meses }} meses</span>{% endif %}
-                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }}</span>
+                      <span>{{ item.tipo }} · dia {{ item.dia_mes }} · {{ item.categoria or "Sin categoria" }} · {{ item.cuenta or 'Cuenta pendiente' }}</span>
                       <b class="{{ 'saving' if item.tipo == 'Ahorro' else 'negative' }}">{{ item.monto|moneda }}</b>
                     </div>
                     <label>
@@ -334,3 +343,4 @@
     <script src="{{ url_for('static', filename='app.js', v='20261129-1') }}"></script>
   </body>
 </html>
+
