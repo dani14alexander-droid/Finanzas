@@ -1,5 +1,5 @@
 {% for item in movimientos_filtrados %}
-  <tr>
+  <tr{% if item.id != '' and not item.cuenta %} style="font-weight: 700"{% endif %}>
     <td>{{ item.fecha|fecha_corta }}</td>
     <td>{{ item.tipo }}</td>
     <td>
@@ -39,3 +39,4 @@
 {% else %}
   <tr><td colspan="6" class="empty">{{ mensaje_sin_movimientos }}</td></tr>
 {% endfor %}
+

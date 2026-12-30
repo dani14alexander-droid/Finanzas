@@ -79,6 +79,16 @@
           </label>
 
           <label>
+            Cuenta o medio de pago
+            <select name="cuenta">
+              <option value="" {{ 'selected' if not item.cuenta else '' }}>Pendiente de asignar</option>
+              <option value="No aplica" {{ 'selected' if item.cuenta == 'No aplica' else '' }}>No aplica</option>
+              {% for cuenta in cuentas_disponibles %}<option value="{{ cuenta }}" {{ 'selected' if item.cuenta == cuenta else '' }}>{{ cuenta }}</option>{% endfor %}
+            </select>
+          </label>
+          <p class="hint-inline">La cuenta se usará en futuras confirmaciones; los movimientos existentes mantienen su cuenta.</p>
+
+          <label>
             Dia del mes
             <input type="number" name="dia_mes" min="1" max="31" value="{{ item.dia_mes }}" required>
           </label>
@@ -118,3 +128,4 @@
     <script src="{{ url_for('static', filename='app.js', v='20261107-12') }}"></script>
   </body>
 </html>
+

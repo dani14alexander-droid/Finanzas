@@ -3,13 +3,14 @@
   <nav aria-label="Navegación principal">
     {% for endpoint, label, icon in [
       ('index', 'Panel', 'home'), ('resumen', 'Resumen', 'chart'),
-      ('planificacion', 'Planificación', 'calendar'), ('macrocategorias', 'Macros', 'sliders'),
-      ('historico', 'Histórico', 'clock'), ('automatizacion', 'Gastos fijos', 'layers'),
-      ('deudas', 'Deudas', 'card'), ('cuentas', 'Cuentas', 'card')
+      ('cuentas', 'Cuentas', 'card'), ('deudas', 'Deudas', 'card'),
+      ('automatizacion', 'Gastos fijos', 'layers'), ('planificacion', 'Planificación', 'calendar'),
+      ('macrocategorias', 'Macros', 'sliders'), ('historico', 'Histórico', 'clock')
     ] %}
       <a href="{{ url_for(endpoint) }}"><svg class="nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#{{ icon }}"></use></svg><span>{{ label }}</span></a>
     {% endfor %}
   </nav>
   <div class="sidebar-footer"><span class="sidebar-footer-dot"></span> Tu espacio financiero</div>
 </header>
+
 

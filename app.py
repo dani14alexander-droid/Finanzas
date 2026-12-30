@@ -118,6 +118,7 @@ AUTOMATIZACION_COLUMNAS = [
     "ticket_fijo",
     "segmento_padre",
     "segmentacion",
+    "cuenta",
 ]
 DEUDA_COLUMNAS = [
     "fecha",
@@ -335,6 +336,7 @@ def asegurar_db():
             cursor.execute("ALTER TABLE automatizaciones ADD COLUMN IF NOT EXISTS ticket_fijo TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE automatizaciones ADD COLUMN IF NOT EXISTS segmento_padre TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE automatizaciones ADD COLUMN IF NOT EXISTS segmentacion TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE automatizaciones ADD COLUMN IF NOT EXISTS cuenta TEXT NOT NULL DEFAULT ''")
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS deudas (
@@ -803,7 +805,7 @@ def leer_automatizaciones():
                     """
                     SELECT tipo, categoria, descripcion, monto, dia_mes, activo,
                            ultimo_confirmado, ticket_ultimo, ultimo_anulado, razon_anulado,
-                           vigencia_meses, meses_pagados, vigencia_desde, ticket_fijo, segmento_padre, segmentacion
+                           vigencia_meses, meses_pagados, vigencia_desde, ticket_fijo, segmento_padre, segmentacion, cuenta
                     FROM automatizaciones
                     ORDER BY id
                     """
@@ -857,9 +859,9 @@ def escribir_automatizaciones(automatizaciones):
                     INSERT INTO automatizaciones (
                         tipo, categoria, descripcion, monto, dia_mes, activo,
                         ultimo_confirmado, ticket_ultimo, ultimo_anulado, razon_anulado,
-                        vigencia_meses, meses_pagados, vigencia_desde, ticket_fijo, segmento_padre, segmentacion
+                        vigencia_meses, meses_pagados, vigencia_desde, ticket_fijo, segmento_padre, segmentacion, cuenta
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -879,6 +881,7 @@ def escribir_automatizaciones(automatizaciones):
                             item.get("ticket_fijo", ""),
                             item.get("segmento_padre", ""),
                             item.get("segmentacion", ""),
+                            item.get("cuenta", ""),
                         )
                         for item in automatizaciones
                     ],
@@ -2448,11 +2451,11 @@ def guardar_cambio_registro_fijo(movimientos, automatizaciones, movimiento_id, a
                 cursor.execute("LOCK TABLE movimientos, automatizaciones IN EXCLUSIVE MODE")
                 cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
                 fila_mov = cursor.fetchone()
-                cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
+                cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion, cuenta FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
                 fila_fijo = cursor.fetchone()
                 def coincide(fila, original, campos):
                     return fila and all((fila.get(campo) or "") == (original.get(campo) or "") for campo in campos)
-                if not coincide(fila_mov, original_movimiento, tuple(COLUMNAS)) or not coincide(fila_fijo, original_fijo, ("tipo", "categoria", "descripcion", "monto", "ticket_fijo", "segmentacion")):
+                if not coincide(fila_mov, original_movimiento, tuple(COLUMNAS)) or not coincide(fila_fijo, original_fijo, ("tipo", "categoria", "descripcion", "monto", "ticket_fijo", "segmentacion", "cuenta")):
                     raise ValueError("El registro cambió mientras lo editabas. Vuelve a abrirlo.")
 
                 def valores_movimiento(item):
@@ -3985,6 +3988,7 @@ def automatizacion():
             "categoria": request.form.get("categoria", "").strip(),
             "descripcion": request.form.get("descripcion", "").strip(),
             "monto": float(request.form.get("monto", 0) or 0),
+            "cuenta": cuenta_formulario(),
         }
         periodos_previos = [
             mes for mes in periodos_movimiento_automatizacion(borrador, movimientos)
@@ -4246,6 +4250,7 @@ def confirmar_gasto_fijo(automatizacion_id):
         "monto": item["monto"],
         "periodo_forzado": periodo_forzado,
         "ticket_fijo": item.get("ticket_fijo", ""),
+        "cuenta": item.get("cuenta", ""),
     }
     periodo_confirmado = periodo_forzado or periodo_movimiento_ciclo(fecha, movimientos) or periodo
     if periodo_confirmado in periodos_movimiento_automatizacion(item, movimientos):
@@ -4389,6 +4394,7 @@ def editar_automatizacion(automatizacion_id):
                 "categoria": request.form.get("categoria", "").strip(),
                 "descripcion": request.form.get("descripcion", "").strip(),
                 "monto": float(request.form.get("monto", 0) or 0),
+                "cuenta": cuenta_formulario(item.get("cuenta", "")),
                 "dia_mes": min(max(dia_mes, 1), 31),
                 "vigencia_meses": vigencia_meses,
                 "meses_pagados": meses_pagados,
@@ -4563,6 +4569,7 @@ def editar_registro_fijo(automatizacion_id, movimiento_id):
                         partes.append({"ticket_fijo": ticket_fijo, "descripcion": parte["descripcion"], "monto": str(monto)})
                         vigencia = int(fijo.get("vigencia_meses") or 0)
                         nuevos_fijos.append({"tipo": fijo["tipo"], "categoria": fijo["categoria"], "descripcion": parte["descripcion"], "monto": float(monto_registro(parte["monto_fijo"])), "dia_mes": fijo["dia_mes"], "activo": bool(fijo.get("activo")), "ultimo_confirmado": "", "ticket_ultimo": "", "ultimo_anulado": "", "razon_anulado": "", "vigencia_meses": vigencia, "meses_pagados": int(fijo.get("meses_pagados_actuales") or fijo.get("meses_pagados") or 0), "vigencia_desde": siguiente_periodo_ciclo(periodo_actual()) if vigencia else "", "ticket_fijo": ticket_fijo, "segmento_padre": clave, "segmentacion": ""})
+                        nuevos_fijos[-1]["cuenta"] = fijo.get("cuenta", "")
                 else:
                     partes = [{**parte_guardada, "monto": str(monto)} for parte_guardada, (_, monto) in zip(partes, partes_validas)]
                 plan_guardado = {**plan, "clave": clave, "partes": partes}
@@ -5469,4 +5476,5 @@ def exportar_movimientos_ciclo():
 if __name__ == "__main__":
     asegurar_csv()
     app.run(debug=True)
+
 
