@@ -1899,8 +1899,12 @@ def asegurar_sueldo_automatico(hoy=None):
         return False
 
     movimientos = leer_movimientos()
+    # Un pago real adelantado ya cubre el sueldo de ese mes.
     if any(
-        es_sueldo(item) and fecha_movimiento(item.get("fecha", "")) == fecha_sueldo
+        es_sueldo(item)
+        and (fecha_registrada := fecha_movimiento(item.get("fecha", "")))
+        and (fecha_registrada.year, fecha_registrada.month)
+        == (fecha_sueldo.year, fecha_sueldo.month)
         for item in movimientos
     ):
         return False
