@@ -161,6 +161,38 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertEqual(finanzas.leer_movimientos(),antes)
         self.assertIn('data-paginate="asignación de movimientos"',tabla)
 
+    def test_descargas_cuenta_y_desglose_sin_hoja_efectivo(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        finanzas.guardar_movimiento({"fecha":"2026-12-29","tipo":"Ingreso","categoria":"Sueldo","descripcion":"Sueldo","monto":1000000,"cuenta":"Mercado Pago"})
+        for nombre, cuenta in [("Compra tarjeta","CMR"),("Otro pendiente",""),("Excluir","No aplica"),("Efectivo diario","Efectivo")]:
+            ticket=finanzas.guardar_movimiento({"fecha":"2026-12-31","tipo":"Gasto","categoria":"Efectivo" if cuenta=="Efectivo" else "Alimento","descripcion":nombre,"monto":10000,"cuenta":cuenta})
+            if cuenta == "Efectivo":
+                finanzas.escribir_subgastos_movimiento(ticket,[{"fecha":"2026-12-31","categoria":"Transporte","descripcion":"Bip","monto":2000}])
+        antes = finanzas.leer_movimientos()
+        respuesta = self.client.get("/resumen/exportar.xlsx?ciclo=2026-12-29")
+        self.assertEqual(respuesta.status_code,200)
+        libro = load_workbook(BytesIO(respuesta.data))
+        self.assertEqual(libro.sheetnames,["Movimientos","Ahorro flexible","Compras compartidas"])
+        hoja = libro["Movimientos"]
+        filas = list(hoja.values)
+        self.assertEqual(filas[0],("Fecha","Tipo","Categoría","Descripción","Monto","Cuenta","Desglose asociado"))
+        por_desc={r[3]:r for r in filas[1:]}
+        self.assertEqual([por_desc[n][5] for n in ("Sueldo","Compra tarjeta","Otro pendiente","Excluir","Efectivo diario")],["Mercado Pago","CMR","Pendiente","No aplica","Efectivo"])
+        self.assertEqual(por_desc["Efectivo diario"][4],10000)
+        self.assertIn("Bip · $2.000",por_desc["Efectivo diario"][6])
+        self.assertEqual(hoja.auto_filter.ref,"A1:G6")
+        self.assertIn("Cuenta del ahorro original",list(libro["Ahorro flexible"].values)[0])
+        self.assertIn("Cuenta del gasto original",list(libro["Compras compartidas"].values)[0])
+        self.assertEqual(finanzas.leer_movimientos(),antes)
+        reglas=[{"descripcion":"Monitor","categoria":"Deuda","tipo":"Gasto","dia_mes":1,"monto":21265.0,"cuenta":"CMR","ultimo_confirmado":""},
+                {"descripcion":"Otro","categoria":"Alimento","tipo":"Gasto","dia_mes":1,"monto":100.0,"cuenta":"","ultimo_confirmado":""}]
+        with patch.object(finanzas,"sincronizar_automatizaciones_confirmadas",return_value=reglas):
+            csv = self.client.get("/gastos-fijos/descargar").get_data(as_text=True)
+        self.assertIn("Estado;Cuenta",csv)
+        self.assertIn("21265;Pendiente;CMR",csv)
+        self.assertIn("100;Pendiente;Pendiente",csv)
+
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
             "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
