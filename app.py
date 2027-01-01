@@ -3317,9 +3317,12 @@ def cuentas():
     cmr = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, leer_ajustes_facturas_cmr(), hoy, reserva)
     saldos["CMR"] = cmr["deuda_total"]
     visibles = [m for m in movimientos if INICIO_CUENTAS <= m.get("fecha", "") <= hoy]
+    mp_movimientos = [m for m in visibles if m.get("cuenta") == MERCADO_PAGO]
+    mp_traspasos = [t for t in traspasos if not es_traspaso_reserva(t) and INICIO_CUENTAS <= t.get("fecha", "") <= hoy and MERCADO_PAGO in (t.get("origen"), t.get("destino"))]
     return render_template("cuentas.html", cuentas=CUENTAS, iniciales=iniciales, saldos=saldos,
                            disponible=disponible_total-max(0, reserva), disponible_total=disponible_total,
                            disponible_mp=saldos[MERCADO_PAGO]-max(0, reserva),
+                           cantidad_mp=len(mp_movimientos), cantidad_traspasos_mp=len(mp_traspasos),
                            reserva=reserva, reserva_inicializada=reserva_inicializada,
                            historial_reserva=historial_reserva, cmr=cmr,
                            pendientes=pendientes, movimientos=reversed(visibles),
