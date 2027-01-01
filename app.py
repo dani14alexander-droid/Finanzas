@@ -4709,6 +4709,13 @@ def desanular_automatizacion(automatizacion_id):
     return redirect(url_for("automatizacion"))
 
 
+def cuenta_para_exportar(item):
+    """Account as recorded; synthetic payroll carryover isn't a bank movement."""
+    if item.get("id") == "" and item.get("categoria", "").strip().lower() == "saldo anterior":
+        return "No aplica"
+    return item.get("cuenta") or "Pendiente"
+
+
 @app.route("/gastos-fijos/descargar")
 def descargar_gastos_fijos():
     periodo = periodo_actual()
@@ -4722,6 +4729,7 @@ def descargar_gastos_fijos():
             "Dia del mes",
             "Monto",
             "Estado",
+            "Cuenta",
         ]
     )
     for item in sorted(
@@ -4747,6 +4755,7 @@ def descargar_gastos_fijos():
                 item["dia_mes"],
                 int(item["monto"]) if item["monto"].is_integer() else item["monto"],
                 estado,
+                cuenta_para_exportar(item),
             ]
         )
 
@@ -5689,7 +5698,7 @@ def resumen():
 @app.route("/resumen/exportar.xlsx")
 def exportar_movimientos_ciclo():
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles import Font, PatternFill, Alignment
 
     todos_movimientos = leer_movimientos()
     ciclo = request.args.get("ciclo", "").strip()
@@ -5701,11 +5710,16 @@ def exportar_movimientos_ciclo():
     libro = Workbook()
     hoja = libro.active
     hoja.title = "Movimientos"
-    encabezados = ["Fecha", "Tipo", "Categoría", "Descripción", "Monto"]
+    encabezados = ["Fecha", "Tipo", "Categoría", "Descripción", "Monto", "Cuenta", "Desglose asociado"]
     hoja.append(encabezados)
     for celda in hoja[1]:
         celda.font = Font(bold=True, color="FFFFFF")
         celda.fill = PatternFill("solid", fgColor="1F6FEB")
+
+    todos_detalles = leer_subgastos_efectivo()
+    detalles_por_ticket = {}
+    for detalle in todos_detalles:
+        detalles_por_ticket.setdefault(detalle.get("ticket_movimiento", ""), []).append(detalle)
 
     for item in sorted(movimientos, key=lambda movimiento: movimiento.get("fecha", "")):
         fecha = fecha_movimiento(item.get("fecha", ""))
@@ -5716,15 +5730,24 @@ def exportar_movimientos_ciclo():
                 item.get("categoria", "") or CATEGORIA_SIN_ASIGNAR,
                 item.get("descripcion", ""),
                 float(item.get("monto") or 0),
+                cuenta_para_exportar(item),
+                "\n".join(
+                    f"{fecha_corta(detalle.get('fecha') or item.get('fecha'))} · {detalle.get('categoria') or 'Sin categoría'} · {detalle.get('descripcion') or 'Sin descripción'} · {moneda(float(detalle.get('monto') or 0))}"
+                    for detalle in detalles_por_ticket.get(item.get("ticket_movimiento"), [])
+                ),
             ]
         )
     for celda in hoja["A"][1:]:
         celda.number_format = "dd-mm-yyyy"
     for celda in hoja["E"][1:]:
         celda.number_format = '$' + '#,##0.00'
+    for celda in hoja["G"][1:]:
+        celda.alignment = Alignment(wrap_text=True, vertical="top")
+        if celda.value:
+            hoja.row_dimensions[celda.row].height = min(180, 18 * (str(celda.value).count("\n") + 1))
     hoja.freeze_panes = "A2"
     hoja.auto_filter.ref = hoja.dimensions
-    for columna, ancho in {"A": 14, "B": 14, "C": 24, "D": 38, "E": 18}.items():
+    for columna, ancho in {"A": 14, "B": 14, "C": 24, "D": 38, "E": 18, "F": 20, "G": 72}.items():
         hoja.column_dimensions[columna].width = ancho
 
     movimientos_por_ticket = {
@@ -5733,54 +5756,15 @@ def exportar_movimientos_ciclo():
         if item.get("ticket_movimiento")
     }
 
-    hoja_efectivo = libro.create_sheet("Efectivo")
-    encabezados_efectivo = [
-        "Fecha del gasto", "Fecha del subgasto", "Gasto original", "Monto original",
-        "Categoría del subgasto", "Descripción del subgasto", "Monto del subgasto",
-    ]
-    hoja_efectivo.append(encabezados_efectivo)
-    for celda in hoja_efectivo[1]:
-        celda.font = Font(bold=True, color="FFFFFF")
-        celda.fill = PatternFill("solid", fgColor="7C3AED")
-    for detalle in leer_subgastos_efectivo():
-        movimiento = movimientos_por_ticket.get(detalle.get("ticket_movimiento"))
-        if not movimiento:
-            continue
-        hoja_efectivo.append(
-            [
-                fecha_movimiento(movimiento.get("fecha", "")),
-                fecha_movimiento(detalle.get("fecha", "")) or fecha_movimiento(movimiento.get("fecha", "")),
-                movimiento.get("descripcion", "") or CATEGORIA_EFECTIVO,
-                float(movimiento.get("monto") or 0),
-                detalle.get("categoria", ""),
-                detalle.get("descripcion", ""),
-                float(detalle.get("monto") or 0),
-            ]
-        )
-    for columna in ("A", "B"):
-        for celda in hoja_efectivo[columna][1:]:
-            celda.number_format = "dd-mm-yyyy"
-    for columna in ("D", "G"):
-        for celda in hoja_efectivo[columna][1:]:
-            celda.number_format = '$' + '#,##0.00'
-    hoja_efectivo.freeze_panes = "A2"
-    hoja_efectivo.auto_filter.ref = hoja_efectivo.dimensions
-    for columna, ancho in {"A": 16, "B": 18, "C": 30, "D": 18, "E": 24, "F": 34, "G": 20}.items():
-        hoja_efectivo.column_dimensions[columna].width = ancho
-
     hoja_flexible = libro.create_sheet("Ahorro flexible")
     encabezados_flexible = [
         "Fecha del ahorro", "Fecha del retiro", "Ahorro original", "Monto ahorrado",
-        "Categoría del retiro", "Descripción del retiro", "Monto retirado", "Saldo restante",
+        "Categoría del retiro", "Descripción del retiro", "Monto retirado", "Saldo restante", "Cuenta del ahorro original",
     ]
     hoja_flexible.append(encabezados_flexible)
     for celda in hoja_flexible[1]:
         celda.font = Font(bold=True, color="FFFFFF")
         celda.fill = PatternFill("solid", fgColor="7C3AED")
-    todos_detalles = leer_subgastos_efectivo()
-    detalles_por_ticket = {}
-    for detalle in todos_detalles:
-        detalles_por_ticket.setdefault(detalle.get("ticket_movimiento", ""), []).append(detalle)
     for movimiento in movimientos:
         if not (
             movimiento.get("tipo") == "Ahorro"
@@ -5802,6 +5786,7 @@ def exportar_movimientos_ciclo():
                     detalle.get("descripcion", ""),
                     float(detalle.get("monto") or 0),
                     saldo_restante,
+                    cuenta_para_exportar(movimiento),
                 ]
             )
     for columna in ("A", "B"):
@@ -5814,14 +5799,14 @@ def exportar_movimientos_ciclo():
     hoja_flexible.auto_filter.ref = hoja_flexible.dimensions
     for columna, ancho in {
         "A": 18, "B": 16, "C": 30, "D": 18,
-        "E": 24, "F": 34, "G": 18, "H": 18,
+        "E": 24, "F": 34, "G": 18, "H": 18, "I": 26,
     }.items():
         hoja_flexible.column_dimensions[columna].width = ancho
 
     hoja_compartidas = libro.create_sheet("Compras compartidas")
     encabezados_compartidas = [
         "Fecha del gasto", "Gasto asociado", "Categoría", "Monto original",
-        "Persona", "Monto por cobrar", "Estado", "Fecha de pago", "Monto descontado",
+        "Persona", "Monto por cobrar", "Estado", "Fecha de pago", "Monto descontado", "Cuenta del gasto original",
     ]
     hoja_compartidas.append(encabezados_compartidas)
     for celda in hoja_compartidas[1]:
@@ -5851,6 +5836,7 @@ def exportar_movimientos_ciclo():
                 deuda.get("estado", ""),
                 fecha_movimiento(deuda.get("fecha_pago", "")),
                 monto_descontado,
+                cuenta_para_exportar(movimiento),
             ]
         )
     for columna in ("A", "H"):
@@ -5863,7 +5849,7 @@ def exportar_movimientos_ciclo():
     hoja_compartidas.auto_filter.ref = hoja_compartidas.dimensions
     for columna, ancho in {
         "A": 16, "B": 30, "C": 22, "D": 18, "E": 22,
-        "F": 18, "G": 14, "H": 16, "I": 18,
+        "F": 18, "G": 14, "H": 16, "I": 18, "J": 26,
     }.items():
         hoja_compartidas.column_dimensions[columna].width = ancho
 
