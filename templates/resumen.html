@@ -55,10 +55,16 @@
           <strong class="saving">{{ ahorros|moneda }}</strong>
         </article>
         <article>
-          <span>Disponible</span>
-          <strong class="{{ 'positive' if disponible >= 0 else 'negative' }}">
-            {{ disponible|moneda }}
-          </strong>
+          {% if liquidez is not none %}
+            <span>Disponible líquido actual</span>
+            <strong class="{{ 'positive' if liquidez.saldo >= 0 else 'negative' }}">{{ liquidez.saldo|moneda }}</strong>
+            <small>Cuentas libres sin reserva Créditos ni deuda CMR. {% if liquidez.parcial %}Cifra parcial.{% endif %}</small>
+            <small>Remanente presupuestario: <b>{{ disponible|moneda }}</b></small>
+          {% else %}
+            <span>Remanente presupuestario del ciclo</span>
+            <strong class="{{ 'positive' if disponible >= 0 else 'negative' }}">{{ disponible|moneda }}</strong>
+            <small>No corresponde al saldo líquido de hoy.</small>
+          {% endif %}
         </article>
         <article>
           <span>Cuentas por cobrar · saldo actual</span>
@@ -116,7 +122,7 @@
           <h1>Resumen por categoria</h1>
           <div>
             <span class="hint-inline">Comparado con {{ ciclo_anterior_etiqueta }}</span>
-            <span class="kpi-pill">Cuota semanal: {{ cuota_semanal|moneda }}</span>
+            <span class="kpi-pill">Referencia semanal del presupuesto: {{ cuota_semanal|moneda }}</span>
           </div>
         </div>
         <div class="charts-grid">
