@@ -18,6 +18,7 @@
     .cuentas-lote button:disabled{opacity:.5;cursor:not-allowed}
   </style>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='20261129-1') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='paginacion.css', v='1') }}">
 </head>
 <body>
 {% include "_navigation.html" %}
@@ -58,8 +59,8 @@
       <label>Nota de conciliación<input name="nota" maxlength="500" placeholder="Motivo (opcional)"></label>
       <button type="submit">Conciliar Mercado Pago</button>
     </form>
-    {% if conciliaciones_mp %}<details><summary>Historial de conciliaciones Mercado Pago</summary><ul>
-      {% for c in conciliaciones_mp %}<li>{{ c.fecha|fecha_corta }} · Saldo confirmado {{ c.saldo|moneda }} · Calculado al registrar {{ c.calculado|moneda }} · {{ c.nota }}</li>{% endfor %}
+    {% if conciliaciones_mp %}<details><summary>Historial de conciliaciones Mercado Pago</summary><ul data-paginate="historial de conciliaciones MP">
+      {% for c in conciliaciones_mp %}<li data-page-item>{{ c.fecha|fecha_corta }} · Saldo confirmado {{ c.saldo|moneda }} · Calculado al registrar {{ c.calculado|moneda }} · {{ c.nota }}</li>{% endfor %}
     </ul></details>{% endif %}
   </section>
   <section class="panel section-gap" id="reserva-creditos">
@@ -82,8 +83,8 @@
     </form>
     {% if historial_reserva %}
     <details><summary>Historial de reserva</summary>
-      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Movimiento</th><th>Variación</th><th>Saldo reservado</th><th></th></tr></thead><tbody>
-        {% for t in historial_reserva %}<tr><td>{{ t.fecha|fecha_corta }}</td><td>{{ 'Pago a CMR' if t.destino == 'CMR' else t.descripcion }}</td><td>{{ t.delta|moneda }}</td><td>{{ t.reserva_despues|moneda }}</td><td>
+      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Movimiento</th><th>Variación</th><th>Saldo reservado</th><th></th></tr></thead><tbody data-paginate="historial de reserva">
+        {% for t in historial_reserva %}<tr data-page-item><td>{{ t.fecha|fecha_corta }}</td><td>{{ 'Pago a CMR' if t.destino == 'CMR' else t.descripcion }}</td><td>{{ t.delta|moneda }}</td><td>{{ t.reserva_despues|moneda }}</td><td>
           {% if t.origen == 'Créditos' or t.destino == 'Créditos' %}<form action="{{ url_for('eliminar_traspaso_cuenta', identificador=t.id) }}" method="post" onsubmit="return confirm('¿Eliminar este movimiento de reserva?')"><button type="submit">Eliminar</button></form>{% endif %}
         </td></tr>{% endfor %}
       </tbody></table></div>
@@ -115,8 +116,8 @@
     </tbody></table></div>
     {% for f in cmr.facturas|reverse %}
       <details data-cmr-drop="{{ f.inicio }}" {% if f.inicio == cmr.actual.inicio %}open{% endif %}><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }} · {{ f.movimientos|length }} movimientos</summary>
-        <ul class="cmr-cargos">{% for m in f.movimientos %}
-          <li {% if m.cmr_automatico is defined and m.id is defined %}class="cmr-cargo" draggable="true" data-cmr-cargo="{{ m.id }}" data-cmr-origen="{{ f.inicio }}"{% endif %}>
+        <ul class="cmr-cargos" data-paginate="facturación {{ f.inicio|fecha_corta }}">{% for m in f.movimientos %}
+          <li data-page-item {% if m.cmr_automatico is defined and m.id is defined %}class="cmr-cargo" draggable="true" data-cmr-cargo="{{ m.id }}" data-cmr-origen="{{ f.inicio }}"{% endif %}>
             <div><b>{{ m.fecha|fecha_corta }}</b> · {{ m.descripcion or m.categoria or 'Avance CMR' }} · <b>{{ m.importe_cmr|moneda }}</b>{% if m.cmr_manual %} <span class="cmr-badge">Reasignado · por fecha: {{ m.cmr_automatico|fecha_corta }}</span>{% endif %}</div>
             {% if m.cmr_automatico is defined and m.id is defined %}
             <form id="cmr-cargo-{{ m.id }}" action="{{ url_for('asignar_periodo_movimiento_cmr', movimiento_id=m.id) }}" method="post" class="cmr-cargo-form">
@@ -129,7 +130,7 @@
             </form>{% endif %}
           </li>
         {% else %}<li>Sin movimientos CMR asignados.</li>{% endfor %}</ul>
-        {% if f.abonos %}<p>Pagos:</p><ul>{% for m in f.abonos %}<li>{{ m.fecha|fecha_corta }} · {{ m.origen }} · {{ m.monto|moneda }}</li>{% endfor %}</ul>{% endif %}
+        {% if f.abonos %}<p>Pagos:</p><ul data-paginate="pagos de facturación">{% for m in f.abonos %}<li data-page-item>{{ m.fecha|fecha_corta }} · {{ m.origen }} · {{ m.monto|moneda }}</li>{% endfor %}</ul>{% endif %}
         <p>Si el importe real del banco difiere del registrado, ingresa la diferencia de conciliación (positiva o negativa). No es otro gasto y no modifica el presupuesto por sueldo. <b>Si luego asignas un cargo anterior ya incluido en el ajuste, actualiza el ajuste para evitar duplicarlo.</b></p>
         <form action="{{ url_for('guardar_ajuste_cmr') }}" method="post" class="form">
           <input type="hidden" name="periodo" value="{{ f.inicio }}">
@@ -161,7 +162,7 @@
       <label>Descripción<input name="descripcion" type="text"></label>
       <button type="submit">Guardar traspaso</button>
     </form>
-    {% if traspasos %}<h3>Traspasos registrados</h3><ul>{% for t in traspasos %}<li>{{ t.fecha|fecha_corta }} · {{ t.origen }} → {{ t.destino }} · {{ t.monto|moneda }}{% if t.descripcion %} · {{ t.descripcion }}{% endif %}
+    {% if traspasos %}<h3>Traspasos registrados</h3><ul data-paginate="traspasos">{% for t in traspasos %}<li data-page-item>{{ t.fecha|fecha_corta }} · {{ t.origen }} → {{ t.destino }} · {{ t.monto|moneda }}{% if t.descripcion %} · {{ t.descripcion }}{% endif %}
       {% if t.destino == 'CMR' %}
         {% if t.factura_cmr %} · Facturación iniciada el {{ t.factura_cmr|fecha_corta }}{% else %} · Sin factura asignada{% endif %}
         <form action="{{ url_for('asignar_factura_cmr', identificador=t.id) }}" method="post" class="form">
@@ -182,8 +183,8 @@
       <button type="submit" disabled>Guardar cambios</button>
     </form>
     {% if request.args.get('guardados') == '1' %}<p role="status">Cambios guardados.</p>{% endif %}
-    <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Categoría</th><th>Descripción</th><th>Monto</th><th>Cuenta</th></tr></thead><tbody>
-      {% for m in movimientos %}<tr data-fila-movimiento data-id="{{ m.id }}" data-cuenta="{{ m.cuenta }}" data-texto="{{ m.categoria }} {{ m.descripcion }}"><td>{{ m.fecha|fecha_corta }}</td><td>{{ m.tipo }}</td><td>{{ m.categoria }}</td><td>{{ m.descripcion or m.categoria }}</td><td>{{ m.monto|moneda }}</td><td>
+    <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Categoría</th><th>Descripción</th><th>Monto</th><th>Cuenta</th></tr></thead><tbody id="filas-cuentas" data-paginate="asignación de movimientos">
+      {% for m in movimientos %}<tr data-page-item data-fila-movimiento data-id="{{ m.id }}" data-cuenta="{{ m.cuenta }}" data-texto="{{ m.categoria }} {{ m.descripcion }}"><td>{{ m.fecha|fecha_corta }}</td><td>{{ m.tipo }}</td><td>{{ m.categoria }}</td><td>{{ m.descripcion or m.categoria }}</td><td>{{ m.monto|moneda }}</td><td>
         <form action="{{ url_for('asignar_cuenta', movimiento_id=m.id) }}" method="post">
           <input type="hidden" name="huella" value="{{ huella_cuenta_movimiento(m) }}">
           <select name="cuenta" aria-label="Cuenta de {{ m.descripcion or m.categoria }}">
@@ -251,9 +252,11 @@
     let visibles = 0;
     document.querySelectorAll('[data-fila-movimiento]').forEach(fila => {
       fila.hidden = !(fila.dataset.texto.toLocaleLowerCase('es').includes(texto) && (filtro.value === 'todas' || fila.dataset.cuenta === filtro.value));
+      fila.dataset.filterHidden = String(fila.hidden);
       if (!fila.hidden) visibles += 1;
     });
-    document.getElementById('cantidad-resultados').textContent = visibles + (visibles === 1 ? ' movimiento visible' : ' movimientos visibles');
+    document.getElementById('cantidad-resultados').textContent = visibles + (visibles === 1 ? ' movimiento encontrado' : ' movimientos encontrados');
+    document.getElementById('filas-cuentas').dispatchEvent(new Event('finanzas:filter'));
   }
   const formularioLote = document.getElementById('asignacion-lote');
   const filasAsignacion = Array.from(document.querySelectorAll('[data-fila-movimiento]'));
@@ -304,4 +307,5 @@
   buscador.addEventListener('input', filtrar);
   filtro.addEventListener('change', filtrar);
 </script>
+<script src="{{ url_for('static', filename='paginacion.js', v='1') }}"></script>
 </body></html>
