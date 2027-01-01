@@ -149,6 +149,18 @@ class CmrRoutesTest(unittest.TestCase):
         actual=self.client.get("/resumen").get_data(as_text=True)
         self.assertIn("Remanente presupuestario",actual)
 
+    def test_cuentas_orden_fecha_real_descendente_antes_de_paginar(self):
+        import re
+        for fecha, nombre, cuenta in [("2026-12-31","Primero",""), ("2026-12-01","Antiguo",""), ("2026-12-31","Empate reciente","Mercado Pago"), ("2026-12-15","Medio","")]:
+            finanzas.guardar_movimiento({"fecha":fecha,"tipo":"Gasto","categoria":"Alimento","descripcion":nombre,"monto":100,"cuenta":cuenta})
+        antes = finanzas.leer_movimientos()
+        html = self.client.get("/cuentas").get_data(as_text=True)
+        tabla = html.split('id="filas-cuentas"',1)[1].split("</tbody>",1)[0]
+        ids = re.findall(r'data-id="(\d+)"', tabla)
+        self.assertEqual(ids, ["2","0","3","1"])
+        self.assertEqual(finanzas.leer_movimientos(),antes)
+        self.assertIn('data-paginate="asignación de movimientos"',tabla)
+
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
             "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
