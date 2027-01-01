@@ -152,3 +152,73 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertEqual(self.client.post("/cuentas/traspaso", data=pago).status_code, 302)
         i, t = finanzas.leer_datos_cuentas()
         self.assertEqual(calcular_reserva_creditos(i,t,"2027-01-01")[0], 40000)
+
+    def test_reasignar_cargos_mantiene_fecha_monto_presupuesto_y_reserva(self):
+        for f, descripcion, monto in (("2026-12-13", "Rey de las Micheladas", "47322"),
+                                     ("2026-12-14", "Viña Concha y Toro", "4480")):
+            self.assertEqual(self.client.post("/agregar/gasto", data={
+                "fecha": f, "categoria": "Alimento", "descripcion": descripcion, "monto": monto, "cuenta": "CMR",
+            }).status_code, 302)
+        originales = finanzas.leer_movimientos()
+        base = finanzas.calcular_dashboard()["disponible"]
+        self.assertEqual(self.post_reserva("saldo", 10000).status_code, 302)
+        iniciales, traspasos = finanzas.leer_datos_cuentas()
+        reserva = calcular_reserva_creditos(iniciales, traspasos, "2027-01-01")[0]
+        control = calcular_facturaciones_cmr(iniciales, originales, traspasos, {}, "2027-01-01", reserva)
+        self.assertEqual(control["actual"]["por_pagar"], 0)
+        self.assertEqual(control["facturas"][0]["por_pagar"], 51802)
+        self.assertEqual(control["deuda_total"], 51802)
+        html = self.client.get("/cuentas").get_data(as_text=True)
+        self.assertIn("Cambiar facturación", html)
+        self.assertIn('draggable="true"', html)
+        for i in range(2):
+            huella = finanzas.huella_cuenta_movimiento(finanzas.leer_movimientos()[i])
+            self.assertEqual(self.client.post(f"/cuentas/cmr/movimiento/{i}", data={
+                "periodo": "2026-12-15", "huella": huella,
+            }).status_code, 302)
+            self.assertEqual(self.client.post(f"/cuentas/cmr/movimiento/{i}", data={
+                "periodo": "2026-11-15", "huella": huella,
+            }).status_code, 409)
+        movimientos = finanzas.leer_movimientos()
+        self.assertEqual([m["periodo_cmr"] for m in movimientos], ["2026-12-15"] * 2)
+        for m, anterior in zip(movimientos, originales):
+            self.assertEqual({k:v for k,v in m.items() if k != "periodo_cmr"},
+                             {k:v for k,v in anterior.items() if k != "periodo_cmr"})
+        control2 = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, {}, "2027-01-01", reserva)
+        self.assertEqual(control2["actual"]["por_pagar"], 51802)
+        self.assertEqual(control2["actual"]["cubierto"], 10000)
+        self.assertEqual(control2["actual"]["faltante"], 41802)
+        self.assertEqual(control2["deuda_total"], control["deuda_total"])
+        self.assertEqual(control2["facturas"][0]["por_pagar"], 0)
+        self.assertEqual(finanzas.leer_datos_cuentas(), (iniciales, traspasos))
+        self.assertEqual(finanzas.calcular_dashboard()["disponible"], base)
+        html = self.client.get("/cuentas").get_data(as_text=True)
+        self.assertIn("Reasignado", html)
+        self.assertIn("Automático", html)
+        huella = finanzas.huella_cuenta_movimiento(movimientos[1])
+        self.assertEqual(self.client.post("/cuentas/cmr/movimiento/1", data={
+            "periodo": "", "huella": huella,
+        }).status_code, 302)
+        fin = finanzas.leer_movimientos()
+        self.assertEqual(fin[1]["periodo_cmr"], "")
+        control3 = calcular_facturaciones_cmr(iniciales, fin, traspasos, {}, "2027-01-01", reserva)
+        self.assertEqual(control3["actual"]["por_pagar"], 47322)
+        self.assertEqual(control3["facturas"][0]["por_pagar"], 4480)
+
+    def test_reasignacion_limites_no_cmr_y_creditos(self):
+        self.client.post("/agregar/gasto", data={
+            "fecha":"2026-12-13","categoria":"Alimento","descripcion":"No CMR","monto":"10000","cuenta":"Mercado Pago",
+        })
+        self.client.post("/agregar/gasto", data={
+            "fecha":"2026-12-13","categoria":"Alimento","descripcion":"CMR","monto":"10000","cuenta":"CMR",
+        })
+        datos = finanzas.leer_movimientos()
+        self.assertEqual(self.client.post("/cuentas/cmr/movimiento/0", data={"periodo":"2026-12-15","huella":finanzas.huella_cuenta_movimiento(datos[0])}).status_code,400)
+        for periodo in ("2026-10-15","2026-12-14","2027-01-15","no-fecha"):
+            self.assertEqual(self.client.post("/cuentas/cmr/movimiento/1", data={"periodo":periodo,"huella":finanzas.huella_cuenta_movimiento(datos[1])}).status_code,400)
+        self.assertEqual(finanzas.leer_movimientos(),datos)
+        credito = {"fecha":"2026-12-13","cuenta":"CMR","tipo":"Ingreso","monto":3000,"periodo_cmr":"2026-12-15"}
+        f=calcular_facturaciones_cmr({},[credito,datos[1]],[],{},"2027-01-01",0)
+        self.assertEqual(f["deuda_total"],7000)
+        self.assertEqual(f["facturas"][0]["por_pagar"],10000)
+        self.assertEqual(f["actual"]["neto"],-3000)

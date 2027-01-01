@@ -145,10 +145,14 @@ def calcular_facturaciones_cmr(iniciales, movimientos, traspasos, ajustes, hasta
             signo = -1
         else:
             continue
-        factura = facturas[inicio_facturacion(fecha).isoformat()]
+        automatico = inicio_facturacion(fecha).isoformat()
+        override = item.get("periodo_cmr", "")
+        periodo = override if override in facturas else automatico
+        factura = facturas[periodo]
         importe = signo * float(item.get("monto") or 0)
         factura["registrado"] += importe
-        factura["movimientos"].append({**item, "importe_cmr": importe})
+        factura["movimientos"].append({**item, "importe_cmr": importe, "cmr_automatico": automatico,
+                                     "cmr_periodo": periodo, "cmr_manual": bool(override and override in facturas)})
     sin_factura = 0.
     for item in traspasos:
         fecha = item["fecha"]

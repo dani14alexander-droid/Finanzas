@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Finanzas · Cuentas</title>
+  <style>
+    .cmr-cargos{list-style:none;padding:0}
+    .cmr-cargo{border:1px solid #ced5dd;border-radius:8px;padding:.7rem;margin:.45rem 0;cursor:grab}
+    .cmr-cargo:active{cursor:grabbing}
+    .cmr-cargo-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end;margin-top:.5rem;cursor:default}
+    .cmr-cargo-form label{flex:1 1 15rem;min-width:0}
+    .cmr-cargo-form select{width:100%}
+    .cmr-badge{display:inline-block;font-size:.82em;font-weight:bold}
+    .cmr-activo{outline:2px dashed #2b77c4;outline-offset:-2px;background:rgba(43,119,196,.1)}
+    .cmr-arrastrando{opacity:.45}
+  </style>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='20261129-1') }}">
 </head>
 <body>
@@ -63,7 +74,7 @@
 
   <section class="panel section-gap" id="cmr">
     <p class="eyebrow">TARJETA DE CRÉDITO</p><h2>Facturación CMR</h2>
-    <p>Compras del día 15 al día 14 siguiente, con pago el día 15 siguiente al período. Se calcula por fecha real del cargo y no por ciclo de sueldo. Solo incluye los movimientos asignados a CMR, el saldo inicial registrado y los ajustes que tú confirmes.</p>
+    <p>Compras del día 15 al día 14 siguiente, con pago el día 15 siguiente al período. Se calcula por fecha real del cargo y no por ciclo de sueldo; puedes reasignarlo a otro período CMR sin cambiar esa fecha. Solo incluye los movimientos asignados a CMR, el saldo inicial registrado y los ajustes que tú confirmes.</p>
     {% if pendientes or 'CMR' not in iniciales or not reserva_inicializada %}
       <p class="filter-error">Cifras parciales, no equivalen al estado de cuenta del banco. Revisa los movimientos anteriores y confirma los saldos reales de facturación y reserva.</p>
     {% endif %}
@@ -77,15 +88,29 @@
     </section>
     <p>Primero se cubren los saldos registrados de facturaciones anteriores ({{ cmr.vencidas|moneda }}). Cada compra CMR aumenta el saldo de su período; los reembolsos en CMR lo reducen. El importe pendiente puede variar a medida que confirmes movimientos que faltan.</p>
     {% if cmr.sin_factura %}<p class="filter-error">Hay {{ cmr.sin_factura|moneda }} de pagos registrados sin facturación asignada. Ya reducen la deuda total, pero asígnalos a la factura correcta en Traspasos para actualizar el faltante individual.</p>{% endif %}
+    <p>Para mover un cargo, arrastra su tarjeta al encabezado o al detalle de otra facturación, o usa «Cambiar facturación» con el selector. La fecha del gasto y el presupuesto de sueldo no cambian. «Automático» vuelve al corte por fecha real.</p>
     <div class="table-wrap"><table><thead><tr><th>Período / pago</th><th>Consumo neto registrado</th><th>Ajuste</th><th>Pagado</th><th>Saldo pendiente</th><th>Cubierto</th><th>Falta reservar</th></tr></thead><tbody>
-    {% for f in cmr.facturas|reverse %}<tr>
+    {% for f in cmr.facturas|reverse %}<tr data-cmr-drop="{{ f.inicio }}">
       <td>{{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}<br><b>{{ f.estado }}</b> · {{ f.vence|fecha_corta }}</td>
       <td>{{ f.registrado|moneda }}</td><td>{{ f.ajuste|moneda }}</td><td>{{ f.pagos|moneda }}</td><td>{{ f.por_pagar|moneda }}</td><td>{{ f.cubierto|moneda }}</td><td><b>{{ f.faltante|moneda }}</b></td>
     </tr>{% endfor %}
     </tbody></table></div>
     {% for f in cmr.facturas|reverse %}
-      <details><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}</summary>
-        <ul>{% for m in f.movimientos %}<li>{{ m.fecha|fecha_corta }} · {{ m.descripcion or m.categoria or 'Avance CMR' }} · {{ m.importe_cmr|moneda }}</li>{% else %}<li>Sin movimientos CMR asignados.</li>{% endfor %}</ul>
+      <details data-cmr-drop="{{ f.inicio }}" {% if f.inicio == cmr.actual.inicio %}open{% endif %}><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}</summary>
+        <ul class="cmr-cargos">{% for m in f.movimientos %}
+          <li {% if m.cmr_automatico is defined and m.id is defined %}class="cmr-cargo" draggable="true" data-cmr-cargo="{{ m.id }}" data-cmr-origen="{{ f.inicio }}"{% endif %}>
+            <div><b>{{ m.fecha|fecha_corta }}</b> · {{ m.descripcion or m.categoria or 'Avance CMR' }} · <b>{{ m.importe_cmr|moneda }}</b>{% if m.cmr_manual %} <span class="cmr-badge">Reasignado · por fecha: {{ m.cmr_automatico|fecha_corta }}</span>{% endif %}</div>
+            {% if m.cmr_automatico is defined and m.id is defined %}
+            <form id="cmr-cargo-{{ m.id }}" action="{{ url_for('asignar_periodo_movimiento_cmr', movimiento_id=m.id) }}" method="post" class="cmr-cargo-form">
+              <input type="hidden" name="huella" value="{{ huella_cuenta_movimiento(m) }}">
+              <label>Facturación de {{ m.descripcion or m.categoria }}<select name="periodo">
+                <option value="" {% if not m.cmr_manual %}selected{% endif %}>Automático · desde {{ m.cmr_automatico|fecha_corta }}</option>
+                {% for destino in cmr.facturas|reverse %}<option value="{{ destino.inicio }}" {% if m.cmr_manual and destino.inicio == m.cmr_periodo %}selected{% endif %}>{{ destino.inicio|fecha_corta }} al {{ destino.fin|fecha_corta }}</option>{% endfor %}
+              </select></label>
+              <button type="submit">Cambiar facturación</button>
+            </form>{% endif %}
+          </li>
+        {% else %}<li>Sin movimientos CMR asignados.</li>{% endfor %}</ul>
         {% if f.abonos %}<p>Pagos:</p><ul>{% for m in f.abonos %}<li>{{ m.fecha|fecha_corta }} · {{ m.origen }} · {{ m.monto|moneda }}</li>{% endfor %}</ul>{% endif %}
         <p>Si el importe real del banco difiere del registrado, ingresa la diferencia de conciliación (positiva o negativa). No es otro gasto y no modifica el presupuesto por sueldo. <b>Si luego asignas un cargo anterior ya incluido en el ajuste, actualiza el ajuste para evitar duplicarlo.</b></p>
         <form action="{{ url_for('guardar_ajuste_cmr') }}" method="post" class="form">
@@ -146,6 +171,43 @@
   </section>
 </main>
 <script>
+  let cargoArrastrado = null;
+  function limpiarArrastre() {
+    cargoArrastrado = null;
+    document.querySelectorAll('.cmr-activo').forEach(el => el.classList.remove('cmr-activo'));
+    document.querySelectorAll('.cmr-arrastrando').forEach(el => el.classList.remove('cmr-arrastrando'));
+  }
+  document.querySelectorAll('[data-cmr-cargo]').forEach(cargo => {
+    cargo.addEventListener('dragstart', event => {
+      if (event.target.closest('form')) { event.preventDefault(); return; }
+      cargoArrastrado = cargo;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', cargo.dataset.cmrCargo);
+      cargo.classList.add('cmr-arrastrando');
+    });
+    cargo.addEventListener('dragend', limpiarArrastre);
+  });
+  document.querySelectorAll('[data-cmr-drop]').forEach(zona => {
+    zona.addEventListener('dragover', event => {
+      if (!cargoArrastrado || zona.dataset.cmrDrop === cargoArrastrado.dataset.cmrOrigen) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      zona.classList.add('cmr-activo');
+    });
+    zona.addEventListener('dragleave', event => {
+      if (!zona.contains(event.relatedTarget)) zona.classList.remove('cmr-activo');
+    });
+    zona.addEventListener('drop', event => {
+      if (!cargoArrastrado) return;
+      event.preventDefault();
+      const form = document.getElementById('cmr-cargo-' + cargoArrastrado.dataset.cmrCargo);
+      const nuevo = zona.dataset.cmrDrop;
+      if (nuevo === cargoArrastrado.dataset.cmrOrigen || !form) { limpiarArrastre(); return; }
+      form.querySelector('select[name="periodo"]').value = nuevo;
+      limpiarArrastre();
+      form.requestSubmit();
+    });
+  });
   const destino = document.querySelector('#traspasos select[name="destino"]');
   const facturaPago = document.getElementById('factura-pago');
   const facturaPagoSelect = document.getElementById('factura-pago-select');
