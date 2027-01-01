@@ -3396,7 +3396,7 @@ def cuentas():
                            conciliaciones_mp=conciliaciones_mp, conciliacion_mp=conciliacion_mp, diferencia_mp=diferencia_mp, operacion_mp=uuid.uuid4().hex,
                            reserva=reserva, reserva_inicializada=reserva_inicializada,
                            historial_reserva=historial_reserva, cmr=cmr,
-                           pendientes=pendientes, movimientos=reversed(visibles),
+                           pendientes=pendientes, movimientos=sorted(visibles, key=lambda m: (m["fecha"], m["id"]), reverse=True),
                            traspasos=[t for t in traspasos if not es_traspaso_reserva(t)], inicio=INICIO_CUENTAS,
                            hoy=hoy, operacion=uuid.uuid4().hex, operacion_reserva=uuid.uuid4().hex,
                            huella_cuenta_movimiento=huella_cuenta_movimiento)
