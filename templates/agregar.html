@@ -131,6 +131,7 @@
                     <div>
                       <strong>{{ deuda.persona or "Sin nombre" }}</strong>
                       {% if deuda.descripcion %}<small>{{ deuda.descripcion }}</small>{% endif %}
+                      {% for aporte in deuda.cuentas_aportes|default([]) %}<small>Recibido en {{ aporte.cuenta or 'Pendiente' }} · {{ aporte.monto|moneda }} · {{ aporte.fecha|fecha_corta }}</small>{% endfor %}
                     </div>
                     <span class="{{ 'paid-status' if deuda.estado == 'Pagada' else 'pending-status' }}">
                       {{ deuda.monto|moneda }} · {{ deuda.estado or "Pendiente" }}

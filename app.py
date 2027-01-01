@@ -596,8 +596,10 @@ def flujo_cuentas_por_cobrar(movimientos):
         float(item.get("monto") or 0)
         * (1 if item.get("tipo") == "Restitución" or item.get("tipo") == "Ahorro" else -1)
         for item in movimientos
-        if item.get("tipo") in {"Cuenta por cobrar", "Restitución"}
-        or (item.get("tipo") == "Ahorro" and item.get("ticket_deuda") and item.get("origen_deuda") == "pago")
+        if item.get("origen_deuda") != "aporte_cuenta" and (
+            item.get("tipo") in {"Cuenta por cobrar", "Restitución"}
+            or (item.get("tipo") == "Ahorro" and item.get("ticket_deuda") and item.get("origen_deuda") == "pago")
+        )
     )
 
 
@@ -1628,6 +1630,8 @@ def categorias_efectivas_movimiento(movimiento, monto_efectivo, subgastos_agrupa
 def totales_efectivos_por_categoria(movimientos, descuentos, subgastos_agrupados):
     totales = {}
     for item in movimientos:
+        if item.get("origen_deuda") == "aporte_cuenta":
+            continue  # already deducted from the linked gross expense
         monto = monto_efectivo_movimiento(item, descuentos, subgastos_agrupados)
         if item["tipo"] == "Gasto":
             for categoria, monto_categoria in categorias_efectivas_movimiento(
@@ -4212,6 +4216,12 @@ def editar(movimiento_id):
     deudas_compartidas = deudas_compartidas_por_gasto(leer_deudas()).get(
         movimiento.get("ticket_movimiento", ""), []
     )
+    for deuda in deudas_compartidas:
+        deuda["cuentas_aportes"] = [
+            {"cuenta": m.get("cuenta"), "monto": m["monto"], "fecha": m["fecha"]}
+            for m in movimientos if m.get("ticket_deuda") == deuda.get("ticket_deuda")
+            and m.get("origen_deuda") == "aporte_cuenta"
+        ]
     if not volver_ciclo:
         volver_ciclo = periodo_item_ciclo(movimiento, movimientos)
         if volver_ciclo:
@@ -5237,6 +5247,18 @@ def pagar_deuda(deuda_id):
                     "origen_deuda": "pago",
                 }
             )
+        elif request.form.get("cuenta_abono"):
+            cuenta_abono = request.form.get("cuenta_abono")
+            if cuenta_abono not in ("Banco de Chile", MERCADO_PAGO, "Efectivo"):
+                return Response("La cuenta del aporte no es válida.", status=400)
+            # The reimbursement already lowers budget spending through the linked debt.
+            # This receipt supplies only the real inflow for account balances.
+            guardar_movimiento({
+                "fecha": fecha_pago, "tipo": "Restitución", "categoria": "Aporte de compra compartida",
+                "descripcion": f"Aporte recibido de {item['persona']} | {item['descripcion']}",
+                "monto": abono, "cuenta": cuenta_abono,
+                "ticket_deuda": item.get("ticket_deuda", ""), "origen_deuda": "aporte_cuenta",
+            })
         item["monto_pagado"] = round(float(item.get("monto_pagado") or 0) + abono, 2)
         item["estado"] = "Pagada" if item["monto_pagado"] >= float(item.get("monto") or 0) - 0.009 else "Pendiente"
         if item.get("modalidad") == "Cuotas":
@@ -5806,7 +5828,7 @@ def exportar_movimientos_ciclo():
     hoja_compartidas = libro.create_sheet("Compras compartidas")
     encabezados_compartidas = [
         "Fecha del gasto", "Gasto asociado", "Categoría", "Monto original",
-        "Persona", "Monto por cobrar", "Estado", "Fecha de pago", "Monto descontado", "Cuenta del gasto original",
+        "Persona", "Monto por cobrar", "Estado", "Fecha de pago", "Monto descontado", "Cuenta del gasto original", "Cuenta del aporte recibido",
     ]
     hoja_compartidas.append(encabezados_compartidas)
     for celda in hoja_compartidas[1]:
@@ -5837,6 +5859,9 @@ def exportar_movimientos_ciclo():
                 fecha_movimiento(deuda.get("fecha_pago", "")),
                 monto_descontado,
                 cuenta_para_exportar(movimiento),
+                " · ".join(f"{m.get('cuenta') or 'Pendiente'}: {moneda(m['monto'])}"
+                            for m in todos_movimientos if m.get("ticket_deuda") == deuda.get("ticket_deuda")
+                            and m.get("origen_deuda") == "aporte_cuenta"),
             ]
         )
     for columna in ("A", "H"):
@@ -5849,7 +5874,7 @@ def exportar_movimientos_ciclo():
     hoja_compartidas.auto_filter.ref = hoja_compartidas.dimensions
     for columna, ancho in {
         "A": 16, "B": 30, "C": 22, "D": 18, "E": 22,
-        "F": 18, "G": 14, "H": 16, "I": 18, "J": 26,
+        "F": 18, "G": 14, "H": 16, "I": 18, "J": 26, "K": 30,
     }.items():
         hoja_compartidas.column_dimensions[columna].width = ancho
 
