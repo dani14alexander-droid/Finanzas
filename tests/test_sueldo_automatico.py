@@ -34,7 +34,42 @@ class SueldoAutomaticoTest(unittest.TestCase):
         movimientos = [sueldo("2026-11-27")]
         self.comprobar(movimientos, date(2026, 12, 30), True)
         self.assertEqual(movimientos[-1]["fecha"], "2026-12-30")
+        self.assertEqual(movimientos[-1]["cuenta"], "Mercado Pago")
         self.comprobar(movimientos, date(2026, 12, 31), False)
+
+    def test_nuevo_sueldo_default_y_explicito(self):
+        with patch.object(app, "leer_movimientos", return_value=[]):
+            for cuenta, esperada in [("", "Mercado Pago"), ("Banco de Chile", "Banco de Chile"), ("No aplica", "No aplica")]:
+                mov = sueldo("2026-12-29")
+                mov["cuenta"] = cuenta
+                app.preparar_sueldo_nuevo(mov)
+                self.assertEqual(mov["cuenta"], esperada)
+            otro = dict(sueldo("2026-12-29"), categoria="Venta", descripcion="Venta")
+            app.preparar_sueldo_nuevo(otro)
+            self.assertNotIn("cuenta", otro)
+
+    def test_nuevo_sueldo_duplicado_rechazado(self):
+        with patch.object(app, "leer_movimientos", return_value=[sueldo("2026-12-29")]):
+            with self.assertRaisesRegex(ValueError, "Ya existe un sueldo"):
+                app.preparar_sueldo_nuevo(sueldo("2026-12-30"))
+
+    def test_formularios_sueldo_y_no_duplicacion(self):
+        client = app.app.test_client()
+        for ruta in ["/agregar", "/agregar/ingreso", "/agregar/sueldo"]:
+            movimientos = []
+            with patch.object(app, "leer_movimientos", return_value=movimientos), \
+                 patch.object(app, "guardar_movimiento", side_effect=lambda m: movimientos.append(m) or "id"), \
+                 patch.object(app, "penultimo_dia_habil_mes", return_value="2026-12-30"), \
+                 patch.object(app, "fecha_hoy_chile", return_value=date(2026, 12, 30)):
+                data = dict(fecha="2026-12-29", tipo="Ingreso", categoria="Sueldo", descripcion="Sueldo", monto="1000000")
+                self.assertEqual(client.post(ruta, data=data).status_code, 302)
+                self.assertEqual(movimientos[0]["cuenta"], "Mercado Pago")
+                self.assertEqual(client.post(ruta, data=data).status_code, 400)
+                self.assertEqual(len(movimientos), 1)
+                movimientos.clear()
+                data["cuenta"] = "Banco de Chile"
+                self.assertEqual(client.post(ruta, data=data).status_code, 302)
+                self.assertEqual(movimientos[0]["cuenta"], "Banco de Chile")
 
     def test_otro_ingreso_no_impide_sueldo(self):
         movimientos = [sueldo("2026-11-27"), {"fecha": "2026-12-15", "tipo":"Ingreso", "categoria":"Otros", "descripcion":"Venta", "monto":500}]
