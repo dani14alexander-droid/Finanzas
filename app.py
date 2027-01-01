@@ -3117,13 +3117,13 @@ def recomendaciones_dashboard(datos, variables):
     if datos["disponible"] < 0:
         recomendaciones.append({
             "tono": "danger", "titulo": "El ciclo va en d\u00e9ficit",
-            "texto": "El disponible del periodo es negativo despu\u00e9s de gastos, ahorros y movimientos de cuentas por cobrar. Revisa tus compromisos y gasto variable.",
+            "texto": "El remanente presupuestario del periodo es negativo despu\u00e9s de gastos, ahorros y movimientos de cuentas por cobrar. Revisa tus compromisos y gasto variable.",
             "dato": f"Diferencia {moneda(datos['disponible'])}",
         })
     elif datos["cuota_semanal"] >= 0:
         recomendaciones.append({
             "tono": "neutral", "titulo": "L\u00edmite semanal sugerido",
-            "texto": "Usa este monto como referencia para mantener el saldo disponible hasta el pr\u00f3ximo ciclo.",
+            "texto": "Usa este monto como referencia para mantener el margen presupuestario hasta el pr\u00f3ximo ciclo.",
             "dato": f"{moneda(datos['cuota_semanal'])} por semana",
         })
     return recomendaciones[:3]
@@ -3308,6 +3308,20 @@ def saldo_mp_conciliado(iniciales, movimientos, traspasos, hoy, conciliaciones, 
         saldos[MERCADO_PAGO] += diferencia
         disponible += diferencia
     return saldos, disponible, pendientes, vigente, diferencia
+
+
+def liquidez_actual_cuentas(movimientos=None, subgastos=None):
+    """Same liquid balance as Cuentas; never subtract CMR debt a second time."""
+    hoy = fecha_hoy_chile().isoformat()
+    movimientos = leer_movimientos() if movimientos is None else movimientos
+    subgastos = subgastos_por_movimiento() if subgastos is None else subgastos
+    iniciales, traspasos = leer_datos_cuentas()
+    _, disponible_total, pendientes, _, _ = saldo_mp_conciliado(
+        iniciales, movimientos, traspasos, hoy, leer_conciliaciones_mp(), subgastos
+    )
+    reserva, reserva_inicializada, _ = calcular_reserva_creditos(iniciales, traspasos, hoy)
+    return {"saldo": disponible_total - max(0, reserva),
+            "parcial": bool(pendientes) or not reserva_inicializada}
 
 
 @app.route("/cuentas/conciliar-mp", methods=["POST"])
@@ -3756,7 +3770,7 @@ def index():
     datos = calcular_dashboard(filtrar_periodo=True)
     variables = datos_gastos_variables(datos, request.args.get("gastos_vista", "diaria"))
     recomendaciones = recomendaciones_dashboard(datos, variables)
-    return render_template("index.html", **datos, gastos_variables=variables, recomendaciones=recomendaciones)
+    return render_template("index.html", **datos, gastos_variables=variables, recomendaciones=recomendaciones, liquidez=liquidez_actual_cuentas())
 
 
 @app.route("/planificacion", methods=["GET", "POST"])
@@ -5540,6 +5554,8 @@ def resumen():
     flujo_cuentas = flujo_cuentas_por_cobrar(movimientos)
     disponible = ingresos - gastos - ahorros + flujo_cuentas
     cuota_semanal = disponible / semanas if semanas > 0 else 0
+    es_ciclo_actual = ciclo_seleccionado == clave_ciclo(fecha_hoy_chile(), todos_movimientos)
+    liquidez = liquidez_actual_cuentas(todos_movimientos, subgastos_agrupados) if es_ciclo_actual else None
     totales = totales_efectivos_por_categoria(
         movimientos, descuentos_compartidos, subgastos_agrupados
     )
@@ -5606,7 +5622,7 @@ def resumen():
         {"categoria": "Deuda", "monto": deuda, "color": "#c2410c"},
         {"categoria": "Ahorro", "monto": ahorros, "color": "#7c3aed"},
         {"categoria": "Préstamos otorgados netos", "monto": max(-flujo_cuentas, 0), "color": "#4669b2"},
-        {"categoria": "Disponible", "monto": disponible_ingresos, "color": "#15803d"},
+        {"categoria": "Remanente presupuestario", "monto": disponible_ingresos, "color": "#15803d"},
     ]
     distribucion_ingresos = [item for item in distribucion_ingresos if item["monto"] > 0]
     distribucion_ingresos, torta_ingresos, total_distribucion_ingresos = preparar_segmentos(
@@ -5638,6 +5654,7 @@ def resumen():
         ahorros=ahorros,
         balance=ingresos - gastos,
         disponible=disponible,
+        liquidez=liquidez,
         cuota_semanal=cuota_semanal,
         periodo_inicio=periodo_inicio,
         periodo_fin=periodo_fin,
