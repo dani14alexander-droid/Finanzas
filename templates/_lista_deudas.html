@@ -22,6 +22,14 @@
             Fecha de pago
             <input type="date" name="fecha_pago">
           </label>
+          {% if item.ticket_gasto_asociado %}
+          <label>Cuenta del aporte recibido
+            <select name="cuenta_abono">
+              <option value="">No registrar en cuentas</option>
+              <option>Mercado Pago</option><option>Efectivo</option><option>Banco de Chile</option>
+            </select>
+          </label>
+          {% endif %}
           <button type="submit">{{ 'Registrar abono' if item.abono_sugerido < item.saldo else 'Pagar saldo' }}</button>
         </form>
         <div class="debt-item-actions">
