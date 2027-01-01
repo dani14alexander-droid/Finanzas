@@ -387,6 +387,8 @@ def asegurar_db():
             cursor.execute("CREATE TABLE IF NOT EXISTS traspasos_cuenta (id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL, origen TEXT NOT NULL, destino TEXT NOT NULL, monto DOUBLE PRECISION NOT NULL CHECK (monto > 0), descripcion TEXT NOT NULL DEFAULT '', operacion TEXT NOT NULL UNIQUE)")
             cursor.execute("ALTER TABLE traspasos_cuenta ADD COLUMN IF NOT EXISTS factura_cmr TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE traspasos_cuenta ADD COLUMN IF NOT EXISTS reserva_objetivo DOUBLE PRECISION")
+            cursor.execute("CREATE TABLE IF NOT EXISTS conciliaciones_mp (id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL, saldo BIGINT NOT NULL, calculado BIGINT NOT NULL, nota TEXT NOT NULL DEFAULT '', operacion TEXT NOT NULL UNIQUE, registrado TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+            cursor.execute("ALTER TABLE conciliaciones_mp ENABLE ROW LEVEL SECURITY")
             cursor.execute("CREATE TABLE IF NOT EXISTS ajustes_facturas_cmr (inicio TEXT PRIMARY KEY, ajuste DOUBLE PRECISION NOT NULL DEFAULT 0)")
             cursor.execute("ALTER TABLE ajustes_facturas_cmr ENABLE ROW LEVEL SECURITY")
             cursor.execute("CREATE TABLE IF NOT EXISTS operaciones_reserva_cmr (operacion TEXT PRIMARY KEY)")
@@ -3284,6 +3286,59 @@ def escribir_datos_cuentas_local(iniciales, traspasos):
     temporal.replace(archivo)
 
 
+def leer_conciliaciones_mp():
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("SELECT fecha, saldo, calculado, nota, operacion FROM conciliaciones_mp ORDER BY fecha DESC, id DESC")
+            return [dict(r) for r in cursor.fetchall()]
+    archivo = DATA_DIR / "conciliaciones_mp.json"
+    registros = json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else []
+    return sorted(reversed(registros), key=lambda r: r["fecha"], reverse=True)
+
+
+def saldo_mp_conciliado(iniciales, movimientos, traspasos, hoy, conciliaciones, subgastos=None):
+    """Latest observed closing balance absorbs backdated corrections up to its date."""
+    saldos, disponible, pendientes = calcular_saldos_cuentas(iniciales, movimientos, traspasos, hoy, subgastos)
+    vigente = next((r for r in conciliaciones if r["fecha"] <= hoy), None)
+    diferencia = 0
+    if vigente:
+        al_corte, _, _ = calcular_saldos_cuentas(iniciales, movimientos, traspasos, vigente["fecha"], subgastos)
+        diferencia = int(vigente["saldo"]) - al_corte[MERCADO_PAGO]
+        saldos[MERCADO_PAGO] += diferencia
+        disponible += diferencia
+    return saldos, disponible, pendientes, vigente, diferencia
+
+
+@app.route("/cuentas/conciliar-mp", methods=["POST"])
+def conciliar_saldo_mp():
+    fecha = request.form.get("fecha", "")
+    operacion = request.form.get("operacion", "")
+    nota = request.form.get("nota", "").strip()[:500]
+    try:
+        saldo = Decimal(request.form.get("saldo", ""))
+        if not fecha_movimiento(fecha) or not INICIO_CUENTAS <= fecha <= fecha_hoy_chile().isoformat() or not re.fullmatch(r"[0-9a-f]{32}", operacion) or not saldo.is_finite() or saldo != saldo.to_integral_value() or saldo < 0 or saldo > 10**12:
+            raise ValueError()
+    except (ValueError, InvalidOperation):
+        return Response("Ingresa una fecha y un saldo entero válido.", status=400)
+    iniciales, traspasos = leer_datos_cuentas()
+    base, _, _ = calcular_saldos_cuentas(iniciales, leer_movimientos(), traspasos, fecha, subgastos_por_movimiento())
+    registro = {"fecha": fecha, "saldo": int(saldo), "calculado": int(base[MERCADO_PAGO]), "nota": nota, "operacion": operacion}
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("INSERT INTO conciliaciones_mp (fecha, saldo, calculado, nota, operacion) VALUES (%(fecha)s, %(saldo)s, %(calculado)s, %(nota)s, %(operacion)s) ON CONFLICT (operacion) DO NOTHING", registro)
+    else:
+        with LOCK_CUENTAS_LOCAL:
+            archivo = DATA_DIR / "conciliaciones_mp.json"
+            registros = json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else []
+            if not any(r["operacion"] == operacion for r in registros):
+                temporal = DATA_DIR / ("conciliaciones-mp-" + uuid.uuid4().hex + ".tmp")
+                temporal.write_text(json.dumps(registros + [registro], ensure_ascii=False), encoding="utf-8")
+                temporal.replace(archivo)
+    return redirect(url_for("cuentas") + "#conciliar-mp")
+
+
 def huella_cuenta_movimiento(item):
     campos = ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_movimiento", "cuenta", "periodo_cmr")
     return hashlib.sha256(json.dumps([item.get(c, "") for c in campos], ensure_ascii=False).encode()).hexdigest()
@@ -3312,7 +3367,8 @@ def cuentas():
     movimientos = leer_movimientos()
     iniciales, traspasos = leer_datos_cuentas()
     hoy = fecha_hoy_chile().isoformat()
-    saldos, disponible_total, pendientes = calcular_saldos_cuentas(iniciales, movimientos, traspasos, hoy, subgastos_por_movimiento())
+    conciliaciones_mp = leer_conciliaciones_mp()
+    saldos, disponible_total, pendientes, conciliacion_mp, diferencia_mp = saldo_mp_conciliado(iniciales, movimientos, traspasos, hoy, conciliaciones_mp, subgastos_por_movimiento())
     reserva, reserva_inicializada, historial_reserva = calcular_reserva_creditos(iniciales, traspasos, hoy)
     cmr = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, leer_ajustes_facturas_cmr(), hoy, reserva)
     saldos["CMR"] = cmr["deuda_total"]
@@ -3323,6 +3379,7 @@ def cuentas():
                            disponible=disponible_total-max(0, reserva), disponible_total=disponible_total,
                            disponible_mp=saldos[MERCADO_PAGO]-max(0, reserva),
                            cantidad_mp=len(mp_movimientos), cantidad_traspasos_mp=len(mp_traspasos),
+                           conciliaciones_mp=conciliaciones_mp, conciliacion_mp=conciliacion_mp, diferencia_mp=diferencia_mp, operacion_mp=uuid.uuid4().hex,
                            reserva=reserva, reserva_inicializada=reserva_inicializada,
                            historial_reserva=historial_reserva, cmr=cmr,
                            pendientes=pendientes, movimientos=reversed(visibles),
