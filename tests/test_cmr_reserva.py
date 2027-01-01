@@ -100,6 +100,9 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertIn("Guardar cambios", html)
         self.assertIn("Sin cambios pendientes", html)
         self.assertIn("data-id=", html)
+        self.assertIn("<b>1</b> movimientos asignados", html)
+        self.assertIn("· 1 movimientos</summary>", html)
+        self.assertIn("cantidad-resultados", html)
 
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
