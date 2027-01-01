@@ -1,0 +1,154 @@
+import tempfile
+import unittest
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+from datetime import date
+import app as finanzas
+from cuentas import calcular_reserva_creditos, calcular_facturaciones_cmr, calcular_saldos_cuentas, inicio_facturacion, vencimiento_facturacion
+
+class CmrLogicTest(unittest.TestCase):
+    def test_fechas_de_corte_y_cambio_de_anio(self):
+        for fecha, inicio, vence in [
+            ("2026-12-14", "2026-11-15", "2026-12-15"),
+            ("2026-12-15", "2026-12-15", "2027-01-15"),
+            ("2027-01-14", "2026-12-15", "2027-01-15"),
+            ("2027-01-15", "2027-01-15", "2027-02-15"),
+            ("2028-02-29", "2028-02-15", "2028-03-15"),
+        ]:
+            self.assertEqual(inicio_facturacion(fecha).isoformat(), inicio)
+            self.assertEqual(vencimiento_facturacion(inicio).isoformat(), vence)
+
+    def test_facturaciones_gastos_creditos_y_pagos(self):
+        iniciales = {"CMR": 0, "Mercado Pago": 200000, "Créditos": 0}
+        movimientos = [
+            {"fecha": "2026-12-14", "cuenta": "CMR", "tipo": "Gasto", "monto": 20000},
+            {"fecha": "2026-12-15", "cuenta": "CMR", "tipo": "Gasto", "monto": 40000},
+            {"fecha": "2027-01-01", "cuenta": "CMR", "tipo": "Ingreso", "monto": 5000},
+            {"fecha": "2027-01-01", "cuenta": "Mercado Pago", "tipo": "Gasto", "monto": 10000},
+            {"fecha": "2027-01-01", "cuenta": "", "tipo": "Gasto", "monto": 9000},
+            {"fecha": "2027-01-15", "cuenta": "CMR", "tipo": "Gasto", "monto": 50000},
+        ]
+        traspasos = [
+            {"fecha": "2026-12-14", "origen": "Mercado Pago", "destino": "Créditos", "monto": 50000},
+            {"fecha": "2026-12-15", "origen": "Mercado Pago", "destino": "CMR", "monto": 20000, "factura_cmr": "2026-11-15"},
+            {"fecha": "2027-01-01", "origen": "Créditos", "destino": "Mercado Pago", "monto": 5000},
+        ]
+        reserva, inicializada, _ = calcular_reserva_creditos(iniciales, traspasos, "2027-01-01")
+        self.assertEqual(reserva, 25000)
+        self.assertTrue(inicializada)
+        r = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, {}, "2027-01-01", reserva)
+        self.assertEqual(r["deuda_total"], 35000)
+        self.assertEqual(r["actual"]["faltante"], 10000)
+        self.assertEqual(r["facturas"][0]["por_pagar"], 0)
+        self.assertEqual(r["actual"]["vence"], "2027-01-15")
+        saldos, disponible, _ = calcular_saldos_cuentas(iniciales, movimientos, traspasos, "2027-01-01")
+        self.assertEqual(saldos["Mercado Pago"], 170000)
+        self.assertEqual(disponible - reserva, 145000)
+
+    def test_pagos_anteriores_sin_factura_y_ajustes(self):
+        traspasos = [{"fecha": "2026-12-20", "origen": "Mercado Pago", "destino": "CMR", "monto": 2000}]
+        f = calcular_facturaciones_cmr({}, [], traspasos, {"2026-12-15": 9000}, "2027-01-01", 5000)
+        self.assertEqual(f["sin_factura"], 2000)
+        self.assertEqual(f["deuda_total"], 7000)
+        self.assertEqual(f["actual"]["faltante"], 4000)
+        self.assertEqual(f["faltante_total"], 2000)
+
+class CmrRoutesTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(finanzas, "usar_base_datos", return_value=False))
+        stack.enter_context(patch.object(finanzas, "fecha_hoy_chile", return_value=date(2027, 1, 1)))
+        for key, value in vars(finanzas).copy().items():
+            if isinstance(value, Path) and value.parent == finanzas.DATA_DIR:
+                stack.enter_context(patch.object(finanzas, key, root / value.name))
+        stack.enter_context(patch.object(finanzas, "DATA_DIR", root))
+        self.client = finanzas.app.test_client()
+
+    def post_reserva(self, modo, monto, operacion=None):
+        return self.client.post("/cuentas/reserva-creditos", data={
+            "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
+        })
+
+    def test_pantalla_y_pago_integral_no_modifican_presupuesto(self):
+        respuesta = self.client.get("/cuentas")
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn("Sin informar", respuesta.get_data(as_text=True))
+        self.assertIn("Facturación CMR", respuesta.get_data(as_text=True))
+        self.client.post("/cuentas/saldo-inicial", data={"cuenta": "Mercado Pago", "saldo": "100000"})
+        self.client.post("/agregar/gasto", data={
+            "fecha": "2026-12-29", "categoria": "Alimento", "descripcion": "Compra prueba", "monto": "40000", "cuenta": "CMR",
+        })
+        gastos = finanzas.leer_movimientos()
+        base = finanzas.calcular_dashboard()["disponible"]
+        self.assertEqual(len(gastos), 1)
+        self.assertEqual(gastos[0]["cuenta"], "CMR")
+        self.assertEqual(self.post_reserva("saldo", 15000).status_code, 302)
+        op = uuid.uuid4().hex
+        self.assertEqual(self.post_reserva("apartar", 25000, op).status_code, 302)
+        self.assertEqual(self.post_reserva("apartar", 25000, op).status_code, 302)
+        i, t = finanzas.leer_datos_cuentas()
+        self.assertEqual(calcular_reserva_creditos(i, t, "2027-01-01")[0], 40000)
+        self.assertEqual(self.post_reserva("liberar", 41000).status_code, 400)
+        html = self.client.get("/cuentas").get_data(as_text=True)
+        self.assertIn("Falta reservar para esta facturación", html)
+        self.assertIn("$40.000", html)
+        p = {"fecha": "2027-01-01", "origen": "Mercado Pago", "destino": "CMR", "monto": "40000", "operacion": uuid.uuid4().hex}
+        self.assertEqual(self.client.post("/cuentas/traspaso", data=p).status_code, 400)
+        self.assertEqual(self.client.post("/cuentas/traspaso", data=p | {"factura_cmr": "2026-12-15"}).status_code, 302)
+        self.assertEqual(self.client.post("/cuentas/traspaso", data=p | {"factura_cmr": "2026-12-15"}).status_code, 302)
+        i, t = finanzas.leer_datos_cuentas()
+        self.assertEqual(len(t), 3)
+        self.assertEqual(calcular_reserva_creditos(i, t, "2027-01-01")[0], 0)
+        facturas = calcular_facturaciones_cmr(i, gastos, t, {}, "2027-01-01", 0)
+        self.assertEqual(facturas["deuda_total"], 0)
+        self.assertEqual(facturas["actual"]["faltante"], 0)
+        saldos, _, _ = calcular_saldos_cuentas(i, gastos, t, "2027-01-01")
+        self.assertEqual(saldos["Mercado Pago"], 60000)
+        self.assertEqual(finanzas.leer_movimientos(), gastos)
+        self.assertEqual(finanzas.calcular_dashboard()["disponible"], base)
+        self.assertEqual(self.client.get("/cuentas").status_code, 200)
+
+    def test_ajuste_no_crea_movimiento_y_reserva_cero_explicita(self):
+        self.assertEqual(self.post_reserva("saldo", 0).status_code, 302)
+        iniciales, traspasos = finanzas.leer_datos_cuentas()
+        self.assertEqual(calcular_reserva_creditos(iniciales, traspasos, "2027-01-01")[:2], (0, True))
+        self.assertEqual(self.client.post("/cuentas/cmr/ajuste", data={"periodo":"2026-12-15", "ajuste":"12000"}).status_code, 302)
+        self.assertEqual(self.client.post("/cuentas/cmr/ajuste", data={"periodo":"2026-12-16", "ajuste":"12000"}).status_code, 400)
+        self.assertEqual(finanzas.leer_ajustes_facturas_cmr(), {"2026-12-15": 12000})
+        self.assertEqual(finanzas.leer_movimientos(), [])
+        self.assertEqual(self.client.get("/cuentas").status_code, 200)
+
+    def test_conciliar_saldo_real_y_aumentar_por_compra_nueva(self):
+        self.assertEqual(self.client.post("/cuentas/cmr/ajuste", data={
+            "periodo": "2026-12-15", "modo": "saldo_real", "ajuste": "100000",
+        }).status_code, 302)
+        self.assertEqual(finanzas.leer_ajustes_facturas_cmr(), {"2026-12-15": 100000})
+        self.client.post("/agregar/gasto", data={
+            "fecha": "2027-01-01", "categoria": "Alimento", "descripcion": "Compra nueva", "monto": "40000", "cuenta": "CMR",
+        })
+        iniciales, traspasos = finanzas.leer_datos_cuentas()
+        f = calcular_facturaciones_cmr(iniciales, finanzas.leer_movimientos(), traspasos,
+            finanzas.leer_ajustes_facturas_cmr(), "2027-01-01", 0)
+        self.assertEqual(f["actual"]["por_pagar"], 140000)
+        self.assertEqual(f["actual"]["faltante"], 140000)
+        self.assertEqual(len(finanzas.leer_movimientos()), 1)
+
+    def test_confirmacion_cero_no_se_repite_luego_de_apartar(self):
+        op = uuid.uuid4().hex
+        self.assertEqual(self.post_reserva("saldo", 0, op).status_code, 302)
+        self.assertEqual(self.post_reserva("apartar", 5000).status_code, 302)
+        self.assertEqual(self.post_reserva("saldo", 0, op).status_code, 302)
+        i, t = finanzas.leer_datos_cuentas()
+        self.assertEqual(calcular_reserva_creditos(i, t, "2027-01-01")[0], 5000)
+
+    def test_pago_historico_no_reduce_saldo_real_posterior(self):
+        self.assertEqual(self.post_reserva("saldo", 40000).status_code, 302)
+        pago = {"fecha": "2026-12-20", "origen": "Mercado Pago", "destino": "CMR", "monto": "15000",
+                "factura_cmr": "2026-11-15", "operacion": uuid.uuid4().hex}
+        self.assertEqual(self.client.post("/cuentas/traspaso", data=pago).status_code, 302)
+        i, t = finanzas.leer_datos_cuentas()
+        self.assertEqual(calcular_reserva_creditos(i,t,"2027-01-01")[0], 40000)

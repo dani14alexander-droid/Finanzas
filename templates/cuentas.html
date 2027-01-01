@@ -16,7 +16,8 @@
   <section class="stats stats-wide" aria-label="Saldos de cuentas">
     {% for cuenta in cuentas %}
     <article>
-      <span>{{ 'Deuda CMR' if cuenta == 'CMR' else cuenta }}</span><strong>{{ saldos[cuenta]|moneda }}</strong>
+      <span>{{ 'Deuda CMR registrada' if cuenta == 'CMR' else ('Mercado Pago · total' if cuenta == 'Mercado Pago' else cuenta) }}</span><strong>{{ saldos[cuenta]|moneda }}</strong>
+      {% if cuenta == 'Mercado Pago' %}<p>Disponible sin reserva: <b>{{ disponible_mp|moneda }}</b></p>{% endif %}
       <form action="{{ url_for('guardar_saldo_inicial_cuenta') }}" method="post" class="form">
         <input type="hidden" name="cuenta" value="{{ cuenta }}">
         <label>Saldo inicial {{ '(deuda)' if cuenta == 'CMR' else '' }}
@@ -27,7 +28,83 @@
     </article>
     {% endfor %}
   </section>
-  <section class="panel"><h2>Disponible en cuentas</h2><p class="big-number">{{ disponible|moneda }}</p><p>No incluye el cupo ni la deuda CMR. Los saldos de cuenta son independientes del presupuesto por ciclo.</p></section>
+  <section class="panel"><h2>Disponible libre en cuentas</h2><p class="big-number">{{ disponible|moneda }}</p>
+    <p>Total de cuentas {{ disponible_total|moneda }} menos reserva Créditos {{ reserva|moneda }}. No incluye cupo ni deuda CMR. Es independiente del presupuesto por sueldo.</p>
+    {% if not reserva_inicializada %}<p class="filter-error">Falta ingresar el saldo real de Créditos; el disponible aún no descuenta esa reserva.</p>{% endif %}
+  </section>
+
+  <section class="panel section-gap" id="reserva-creditos">
+    <p class="eyebrow">MERCADO PAGO</p><h2>Reserva Créditos</h2>
+    <section class="stats stats-wide">
+      <article><span>Saldo total Mercado Pago</span><strong>{{ saldos['Mercado Pago']|moneda }}</strong></article>
+      <article><span>Reservado para CMR</span><strong>{{ reserva|moneda if reserva_inicializada else 'Sin informar' }}</strong></article>
+      <article><span>Saldo libre registrado</span><strong>{{ disponible_mp|moneda }}</strong></article>
+    </section>
+    <p>La reserva está incluida en el saldo total de Mercado Pago: apartar o liberar dinero no cambia tus gastos, ahorros ni saldo total. Cuando registras un pago a la CMR, la reserva se reduce por el monto cubierto y el pago sale de la cuenta elegida.</p>
+    <form action="{{ url_for('modificar_reserva_creditos') }}" method="post" class="form">
+      <input type="hidden" name="operacion" value="{{ operacion_reserva }}">
+      <label>Acción<select name="modo">
+        <option value="saldo"{% if not reserva_inicializada %} selected{% endif %}>Informar saldo real de Créditos</option>
+        <option value="apartar"{% if reserva_inicializada %} selected{% endif %}>Apartar dinero</option>
+        <option value="liberar">Liberar dinero</option>
+      </select></label>
+      <label>Monto<input name="monto" type="number" min="0" step="1" required></label>
+      <button type="submit">Guardar reserva</button>
+    </form>
+    {% if historial_reserva %}
+    <details><summary>Historial de reserva</summary>
+      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Movimiento</th><th>Variación</th><th>Saldo reservado</th><th></th></tr></thead><tbody>
+        {% for t in historial_reserva %}<tr><td>{{ t.fecha|fecha_corta }}</td><td>{{ 'Pago a CMR' if t.destino == 'CMR' else t.descripcion }}</td><td>{{ t.delta|moneda }}</td><td>{{ t.reserva_despues|moneda }}</td><td>
+          {% if t.origen == 'Créditos' or t.destino == 'Créditos' %}<form action="{{ url_for('eliminar_traspaso_cuenta', identificador=t.id) }}" method="post" onsubmit="return confirm('¿Eliminar este movimiento de reserva?')"><button type="submit">Eliminar</button></form>{% endif %}
+        </td></tr>{% endfor %}
+      </tbody></table></div>
+    </details>{% endif %}
+  </section>
+
+  <section class="panel section-gap" id="cmr">
+    <p class="eyebrow">TARJETA DE CRÉDITO</p><h2>Facturación CMR</h2>
+    <p>Compras del día 15 al día 14 siguiente, con pago el día 15 siguiente al período. Se calcula por fecha real del cargo y no por ciclo de sueldo. Solo incluye los movimientos asignados a CMR, el saldo inicial registrado y los ajustes que tú confirmes.</p>
+    {% if pendientes or 'CMR' not in iniciales or not reserva_inicializada %}
+      <p class="filter-error">Cifras parciales, no equivalen al estado de cuenta del banco. Revisa los movimientos anteriores y confirma los saldos reales de facturación y reserva.</p>
+    {% endif %}
+    {% if cmr.actual %}
+    <p>Próxima fecha de pago: <b>{{ cmr.actual.vence|fecha_corta }}</b> (compras del {{ cmr.actual.inicio|fecha_corta }} al {{ cmr.actual.fin|fecha_corta }}).</p>
+    <section class="stats stats-wide">
+      <article><span>Próxima facturación registrada</span><strong>{{ cmr.actual.por_pagar|moneda }}</strong></article>
+      <article><span>Reserva para esta facturación</span><strong>{{ cmr.actual.cubierto|moneda }}</strong></article>
+      <article><span>Falta reservar para esta facturación</span><strong>{{ cmr.actual.faltante|moneda }}</strong></article>
+      <article><span>Falta reservar total CMR registrado</span><strong>{{ cmr.faltante_total|moneda }}</strong></article>
+    </section>
+    <p>Primero se cubren los saldos registrados de facturaciones anteriores ({{ cmr.vencidas|moneda }}). Cada compra CMR aumenta el saldo de su período; los reembolsos en CMR lo reducen. El importe pendiente puede variar a medida que confirmes movimientos que faltan.</p>
+    {% if cmr.sin_factura %}<p class="filter-error">Hay {{ cmr.sin_factura|moneda }} de pagos registrados sin facturación asignada. Ya reducen la deuda total, pero asígnalos a la factura correcta en Traspasos para actualizar el faltante individual.</p>{% endif %}
+    <div class="table-wrap"><table><thead><tr><th>Período / pago</th><th>Consumo neto registrado</th><th>Ajuste</th><th>Pagado</th><th>Saldo pendiente</th><th>Cubierto</th><th>Falta reservar</th></tr></thead><tbody>
+    {% for f in cmr.facturas|reverse %}<tr>
+      <td>{{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}<br><b>{{ f.estado }}</b> · {{ f.vence|fecha_corta }}</td>
+      <td>{{ f.registrado|moneda }}</td><td>{{ f.ajuste|moneda }}</td><td>{{ f.pagos|moneda }}</td><td>{{ f.por_pagar|moneda }}</td><td>{{ f.cubierto|moneda }}</td><td><b>{{ f.faltante|moneda }}</b></td>
+    </tr>{% endfor %}
+    </tbody></table></div>
+    {% for f in cmr.facturas|reverse %}
+      <details><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}</summary>
+        <ul>{% for m in f.movimientos %}<li>{{ m.fecha|fecha_corta }} · {{ m.descripcion or m.categoria or 'Avance CMR' }} · {{ m.importe_cmr|moneda }}</li>{% else %}<li>Sin movimientos CMR asignados.</li>{% endfor %}</ul>
+        {% if f.abonos %}<p>Pagos:</p><ul>{% for m in f.abonos %}<li>{{ m.fecha|fecha_corta }} · {{ m.origen }} · {{ m.monto|moneda }}</li>{% endfor %}</ul>{% endif %}
+        <p>Si el importe real del banco difiere del registrado, ingresa la diferencia de conciliación (positiva o negativa). No es otro gasto y no modifica el presupuesto por sueldo. <b>Si luego asignas un cargo anterior ya incluido en el ajuste, actualiza el ajuste para evitar duplicarlo.</b></p>
+        <form action="{{ url_for('guardar_ajuste_cmr') }}" method="post" class="form">
+          <input type="hidden" name="periodo" value="{{ f.inicio }}">
+          <input type="hidden" name="modo" value="saldo_real">
+          <label>Saldo pendiente real según CMR<input name="ajuste" type="number" step="1" min="0" placeholder="{{ f.por_pagar|int }}" required></label>
+          <button type="submit">Conciliar saldo real</button>
+        </form>
+        <p>Conciliar el saldo real registra una diferencia; no simula un pago desde Mercado Pago. Para ingresar un pago usa Traspasos.</p>
+        <form action="{{ url_for('guardar_ajuste_cmr') }}" method="post" class="form">
+          <input type="hidden" name="periodo" value="{{ f.inicio }}">
+          <input type="hidden" name="modo" value="ajuste">
+          <label>Ajuste al saldo de facturación<input name="ajuste" type="number" step="1" value="{{ f.ajuste|int }}" required></label>
+          <button type="submit">Guardar ajuste</button>
+        </form>
+      </details>
+    {% endfor %}
+    {% endif %}
+  </section>
   <section class="panel section-gap" id="traspasos">
     <h2>Traspasos y pagos de tarjeta</h2>
     <p>Registra aquí movimientos entre cuentas, retiros y pagos de CMR. No se suman como gasto en el presupuesto. Si un retiro o pago ya existe como movimiento, márcalo «No aplica» en cuentas para evitar contarlo dos veces. Los consumos detallados de un retiro excluido se descuentan de Efectivo.</p>
@@ -37,10 +114,17 @@
       <label>Desde<select name="origen" required><option value="">Selecciona</option>{% for c in cuentas %}<option>{{ c }}</option>{% endfor %}</select></label>
       <label>Hacia<select name="destino" required><option value="">Selecciona</option>{% for c in cuentas %}<option>{{ c }}</option>{% endfor %}</select></label>
       <label>Monto<input name="monto" type="number" min="1" step="1" required></label>
+      <label id="factura-pago" hidden>Facturación que se paga<select name="factura_cmr" id="factura-pago-select"><option value="">Selecciona facturación</option>{% for f in cmr.facturas|reverse %}<option value="{{ f.inicio }}">{{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }} · Pagar {{ f.vence|fecha_corta }}</option>{% endfor %}</select></label>
       <label>Descripción<input name="descripcion" type="text"></label>
       <button type="submit">Guardar traspaso</button>
     </form>
     {% if traspasos %}<h3>Traspasos registrados</h3><ul>{% for t in traspasos %}<li>{{ t.fecha|fecha_corta }} · {{ t.origen }} → {{ t.destino }} · {{ t.monto|moneda }}{% if t.descripcion %} · {{ t.descripcion }}{% endif %}
+      {% if t.destino == 'CMR' %}
+        {% if t.factura_cmr %} · Facturación iniciada el {{ t.factura_cmr|fecha_corta }}{% else %} · Sin factura asignada{% endif %}
+        <form action="{{ url_for('asignar_factura_cmr', identificador=t.id) }}" method="post" class="form">
+          <label>Facturación del pago<select name="factura_cmr" required><option value="">Selecciona</option>{% for f in cmr.facturas|reverse %}{% if f.inicio <= t.fecha %}<option value="{{ f.inicio }}" {{ 'selected' if t.factura_cmr == f.inicio else '' }}>{{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}</option>{% endif %}{% endfor %}</select></label><button type="submit">Asignar factura</button>
+        </form>
+      {% endif %}
       <form action="{{ url_for('eliminar_traspaso_cuenta', identificador=t.id) }}" method="post" onsubmit="return confirm('¿Eliminar este traspaso?')"><button type="submit">Eliminar</button></form>
     </li>{% endfor %}</ul>{% endif %}
   </section>
@@ -62,6 +146,17 @@
   </section>
 </main>
 <script>
+  const destino = document.querySelector('#traspasos select[name="destino"]');
+  const facturaPago = document.getElementById('factura-pago');
+  const facturaPagoSelect = document.getElementById('factura-pago-select');
+  function mostrarFacturaPago() {
+    const esPago = destino.value === 'CMR';
+    facturaPago.hidden = !esPago;
+    facturaPagoSelect.required = esPago;
+    if (!esPago) facturaPagoSelect.value = '';
+  }
+  destino.addEventListener('change', mostrarFacturaPago);
+  mostrarFacturaPago();
   const buscador = document.getElementById('buscar-movimiento');
   const filtro = document.getElementById('filtrar-cuenta');
   function filtrar() {

@@ -16,7 +16,9 @@ import os
 import re
 import uuid
 from threading import Lock
-from cuentas import CUENTAS, INICIO_CUENTAS, calcular_saldos_cuentas
+from cuentas import (CUENTAS, INICIO_CUENTAS, RESERVA_CREDITOS, MERCADO_PAGO,
+    calcular_saldos_cuentas, calcular_reserva_creditos, calcular_facturaciones_cmr,
+    inicio_facturacion, es_traspaso_reserva)
 
 try:
     import psycopg
@@ -96,6 +98,7 @@ LINK_PATH = BASE_DIR / "link.txt"
 DB_LISTA = False
 LOCK_DEVOLUCIONES_CSV = Lock()
 LOCK_CONFIRMACIONES_FIJAS = Lock()
+LOCK_CUENTAS_LOCAL = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
@@ -381,6 +384,12 @@ def asegurar_db():
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS cuenta TEXT NOT NULL DEFAULT ''")
             cursor.execute("CREATE TABLE IF NOT EXISTS saldos_iniciales_cuenta (cuenta TEXT PRIMARY KEY, saldo DOUBLE PRECISION NOT NULL DEFAULT 0)")
             cursor.execute("CREATE TABLE IF NOT EXISTS traspasos_cuenta (id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL, origen TEXT NOT NULL, destino TEXT NOT NULL, monto DOUBLE PRECISION NOT NULL CHECK (monto > 0), descripcion TEXT NOT NULL DEFAULT '', operacion TEXT NOT NULL UNIQUE)")
+            cursor.execute("ALTER TABLE traspasos_cuenta ADD COLUMN IF NOT EXISTS factura_cmr TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE traspasos_cuenta ADD COLUMN IF NOT EXISTS reserva_objetivo DOUBLE PRECISION")
+            cursor.execute("CREATE TABLE IF NOT EXISTS ajustes_facturas_cmr (inicio TEXT PRIMARY KEY, ajuste DOUBLE PRECISION NOT NULL DEFAULT 0)")
+            cursor.execute("ALTER TABLE ajustes_facturas_cmr ENABLE ROW LEVEL SECURITY")
+            cursor.execute("CREATE TABLE IF NOT EXISTS operaciones_reserva_cmr (operacion TEXT PRIMARY KEY)")
+            cursor.execute("ALTER TABLE operaciones_reserva_cmr ENABLE ROW LEVEL SECURITY")
             cursor.execute("ALTER TABLE saldos_iniciales_cuenta ENABLE ROW LEVEL SECURITY")
             cursor.execute("ALTER TABLE traspasos_cuenta ENABLE ROW LEVEL SECURITY")
             cursor.execute("ALTER TABLE subgastos_efectivo ADD COLUMN IF NOT EXISTS fecha TEXT NOT NULL DEFAULT ''")
@@ -3238,7 +3247,7 @@ def leer_datos_cuentas():
         with conectar_db() as conexion, conexion.cursor() as cursor:
             cursor.execute("SELECT cuenta, saldo FROM saldos_iniciales_cuenta")
             iniciales = {r["cuenta"]: float(r["saldo"]) for r in cursor.fetchall()}
-            cursor.execute("SELECT id, fecha, origen, destino, monto, descripcion FROM traspasos_cuenta ORDER BY fecha DESC, id DESC")
+            cursor.execute("SELECT id, fecha, origen, destino, monto, descripcion, operacion, factura_cmr, reserva_objetivo FROM traspasos_cuenta ORDER BY fecha DESC, id DESC")
             traspasos = [dict(r) for r in cursor.fetchall()]
         return iniciales, traspasos
     archivo = DATA_DIR / "cuentas.json"
@@ -3261,16 +3270,159 @@ def huella_cuenta_movimiento(item):
     return hashlib.sha256(json.dumps([item.get(c, "") for c in campos], ensure_ascii=False).encode()).hexdigest()
 
 
+def leer_ajustes_facturas_cmr():
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("SELECT inicio, ajuste FROM ajustes_facturas_cmr")
+            return {r["inicio"]: float(r["ajuste"]) for r in cursor.fetchall()}
+    archivo = DATA_DIR / "ajustes_facturas_cmr.json"
+    return json.loads(archivo.read_text(encoding="utf-8")) if archivo.exists() else {}
+
+
+def periodo_cmr_valido(periodo, fecha):
+    try:
+        inicio = date.fromisoformat(periodo)
+        return inicio.day == 15 and inicio_facturacion(INICIO_CUENTAS) <= inicio <= inicio_facturacion(fecha)
+    except (TypeError, ValueError):
+        return False
+
+
 @app.route("/cuentas")
 def cuentas():
     movimientos = leer_movimientos()
     iniciales, traspasos = leer_datos_cuentas()
-    saldos, disponible, pendientes = calcular_saldos_cuentas(iniciales, movimientos, traspasos, fecha_hoy_chile().isoformat(), subgastos_por_movimiento())
-    visibles = [m for m in movimientos if INICIO_CUENTAS <= m.get("fecha", "") <= fecha_hoy_chile().isoformat()]
+    hoy = fecha_hoy_chile().isoformat()
+    saldos, disponible_total, pendientes = calcular_saldos_cuentas(iniciales, movimientos, traspasos, hoy, subgastos_por_movimiento())
+    reserva, reserva_inicializada, historial_reserva = calcular_reserva_creditos(iniciales, traspasos, hoy)
+    cmr = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, leer_ajustes_facturas_cmr(), hoy, reserva)
+    saldos["CMR"] = cmr["deuda_total"]
+    visibles = [m for m in movimientos if INICIO_CUENTAS <= m.get("fecha", "") <= hoy]
     return render_template("cuentas.html", cuentas=CUENTAS, iniciales=iniciales, saldos=saldos,
-                           disponible=disponible, pendientes=pendientes, movimientos=reversed(visibles),
-                           traspasos=traspasos, inicio=INICIO_CUENTAS, hoy=fecha_hoy_chile().isoformat(), operacion=uuid.uuid4().hex,
+                           disponible=disponible_total-max(0, reserva), disponible_total=disponible_total,
+                           disponible_mp=saldos[MERCADO_PAGO]-max(0, reserva),
+                           reserva=reserva, reserva_inicializada=reserva_inicializada,
+                           historial_reserva=historial_reserva, cmr=cmr,
+                           pendientes=pendientes, movimientos=reversed(visibles),
+                           traspasos=[t for t in traspasos if not es_traspaso_reserva(t)], inicio=INICIO_CUENTAS,
+                           hoy=hoy, operacion=uuid.uuid4().hex, operacion_reserva=uuid.uuid4().hex,
                            huella_cuenta_movimiento=huella_cuenta_movimiento)
+
+
+@app.route("/cuentas/cmr/ajuste", methods=["POST"])
+def guardar_ajuste_cmr():
+    periodo = request.form.get("periodo", "")
+    if not periodo_cmr_valido(periodo, fecha_hoy_chile().isoformat()):
+        return Response("Facturación no válida.", status=400)
+    modo = request.form.get("modo", "ajuste")
+    try:
+        ajuste = Decimal(request.form.get("ajuste", ""))
+        if (modo not in ("ajuste", "saldo_real") or not ajuste.is_finite() or ajuste != ajuste.to_integral_value()
+                or (modo == "saldo_real" and ajuste < 0)):
+            raise ValueError()
+        if modo == "saldo_real":
+            # Conciliar con el saldo real observado sin inventar un pago ni
+            # alterar la contabilidad por sueldo. Los próximos cargos se suman.
+            iniciales, traspasos = leer_datos_cuentas()
+            ajustes = leer_ajustes_facturas_cmr()
+            control = calcular_facturaciones_cmr(iniciales, leer_movimientos(), traspasos, ajustes, fecha_hoy_chile().isoformat(), 0)
+            factura = next(f for f in control["facturas"] if f["inicio"] == periodo)
+            ajuste += Decimal(str(factura["ajuste"])) - Decimal(str(factura["saldo"]))
+    except (ValueError, InvalidOperation):
+        return Response("Ingresa un ajuste entero válido.", status=400)
+    if usar_base_datos():
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute("INSERT INTO ajustes_facturas_cmr (inicio, ajuste) VALUES (%s, %s) ON CONFLICT (inicio) DO UPDATE SET ajuste = EXCLUDED.ajuste", (periodo, int(ajuste)))
+    else:
+        with LOCK_CUENTAS_LOCAL:
+            ajustes = leer_ajustes_facturas_cmr()
+            ajustes[periodo] = int(ajuste)
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            temporal = DATA_DIR / ("cmr-" + uuid.uuid4().hex + ".tmp")
+            temporal.write_text(json.dumps(ajustes), encoding="utf-8")
+            temporal.replace(DATA_DIR / "ajustes_facturas_cmr.json")
+    return redirect(url_for("cuentas") + "#cmr")
+
+
+def obtener_cuentas_bloqueadas(cursor):
+    """Serializa los cambios de la reserva, pagos y traspasos en producción."""
+    cursor.execute("SELECT pg_advisory_xact_lock(%s)", (2027010115,))
+    cursor.execute("SELECT cuenta, saldo FROM saldos_iniciales_cuenta")
+    iniciales = {r["cuenta"]: float(r["saldo"]) for r in cursor.fetchall()}
+    cursor.execute("SELECT id, fecha, origen, destino, monto, descripcion, operacion, factura_cmr, reserva_objetivo FROM traspasos_cuenta ORDER BY fecha DESC, id DESC")
+    return iniciales, [dict(r) for r in cursor.fetchall()]
+
+
+def guardar_cambio_reserva(iniciales, traspasos, modo, monto, hoy, operacion):
+    """Prepara una modificación de apartado, sin alterar el saldo bancario."""
+    if any(t.get("operacion") == operacion for t in traspasos):
+        return None
+    actual, _, _ = calcular_reserva_creditos(iniciales, traspasos, hoy)
+    if modo == "saldo":
+        delta = monto - int(actual)
+    elif modo == "apartar":
+        delta = monto
+    else:
+        delta = -monto
+    if actual + delta < 0:
+        raise ValueError("No puedes liberar más de lo que hay reservado.")
+    if delta == 0:
+        return None
+    return {
+        "fecha": hoy,
+        "origen": MERCADO_PAGO if delta > 0 else RESERVA_CREDITOS,
+        "destino": RESERVA_CREDITOS if delta > 0 else MERCADO_PAGO,
+        "monto": abs(delta),
+        "descripcion": "Ajuste de saldo real Créditos" if modo == "saldo" else (
+            "Apartar para CMR" if delta > 0 else "Liberar reserva Créditos"),
+        "operacion": operacion, "factura_cmr": "",
+        "reserva_objetivo": monto if modo == "saldo" else None,
+    }
+
+
+@app.route("/cuentas/reserva-creditos", methods=["POST"])
+def modificar_reserva_creditos():
+    modo = request.form.get("modo", "")
+    operacion = request.form.get("operacion", "")
+    try:
+        monto = Decimal(request.form.get("monto", ""))
+        if (modo not in ("saldo", "apartar", "liberar") or not re.fullmatch(r"[0-9a-f]{32}", operacion)
+                or not monto.is_finite() or monto != monto.to_integral_value() or monto < 0
+                or (modo != "saldo" and monto == 0)):
+            raise ValueError("Ingresa un monto válido.")
+        hoy = fecha_hoy_chile().isoformat()
+        if usar_base_datos():
+            asegurar_db()
+            with conectar_db() as conexion, conexion.cursor() as cursor:
+                iniciales, traspasos = obtener_cuentas_bloqueadas(cursor)
+                cursor.execute("SELECT operacion FROM operaciones_reserva_cmr WHERE operacion = %s", (operacion,))
+                if cursor.fetchone():
+                    return redirect(url_for("cuentas") + "#reserva-creditos")
+                item = guardar_cambio_reserva(iniciales, traspasos, modo, int(monto), hoy, operacion)
+                # Permite confirmar expresamente que la reserva real es cero.
+                cursor.execute("INSERT INTO saldos_iniciales_cuenta (cuenta, saldo) VALUES (%s, 0) ON CONFLICT DO NOTHING", (RESERVA_CREDITOS,))
+                cursor.execute("INSERT INTO operaciones_reserva_cmr (operacion) VALUES (%s) ON CONFLICT DO NOTHING", (operacion,))
+                if item:
+                    cursor.execute("INSERT INTO traspasos_cuenta (fecha, origen, destino, monto, descripcion, operacion, reserva_objetivo) VALUES (%(fecha)s, %(origen)s, %(destino)s, %(monto)s, %(descripcion)s, %(operacion)s, %(reserva_objetivo)s) ON CONFLICT (operacion) DO NOTHING", item)
+        else:
+            with LOCK_CUENTAS_LOCAL:
+                iniciales, traspasos = leer_datos_cuentas()
+                operaciones = DATA_DIR / "operaciones_reserva_cmr.json"
+                usadas = json.loads(operaciones.read_text(encoding="utf-8")) if operaciones.exists() else []
+                if operacion in usadas:
+                    return redirect(url_for("cuentas") + "#reserva-creditos")
+                item = guardar_cambio_reserva(iniciales, traspasos, modo, int(monto), hoy, operacion)
+                iniciales.setdefault(RESERVA_CREDITOS, 0)
+                if item:
+                    traspasos.append({**item, "id": uuid.uuid4().hex})
+                escribir_datos_cuentas_local(iniciales, traspasos)
+                temporal = DATA_DIR / ("reserva-operacion-" + uuid.uuid4().hex + ".tmp")
+                temporal.write_text(json.dumps(usadas + [operacion]), encoding="utf-8")
+                temporal.replace(operaciones)
+    except (ValueError, InvalidOperation) as error:
+        return Response(str(error) or "Ingresa un monto válido.", status=400)
+    return redirect(url_for("cuentas") + "#reserva-creditos")
 
 
 @app.route("/cuentas/saldo-inicial", methods=["POST"])
@@ -3349,16 +3501,58 @@ def crear_traspaso_cuenta():
     except (ValueError, InvalidOperation):
         return Response("Revisa la fecha, las cuentas y el monto del traspaso.", status=400)
     descripcion = request.form.get("descripcion", "").strip()
+    factura_cmr = request.form.get("factura_cmr", "") if destino == "CMR" else ""
+    if destino == "CMR" and not periodo_cmr_valido(factura_cmr, fecha):
+        return Response("Selecciona la facturación CMR a la que corresponde el pago.", status=400)
     if usar_base_datos():
         asegurar_db()
         with conectar_db() as conexion, conexion.cursor() as cursor:
-            cursor.execute("INSERT INTO traspasos_cuenta (fecha, origen, destino, monto, descripcion, operacion) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (operacion) DO NOTHING", (fecha, origen, destino, int(monto), descripcion, operacion))
+            iniciales, traspasos = obtener_cuentas_bloqueadas(cursor)
+            if destino == "CMR" and not any(t.get("operacion") == operacion for t in traspasos):
+                simulados = traspasos + [{"fecha": fecha, "origen": origen, "destino": destino, "monto": int(monto), "id": max([t["id"] for t in traspasos] + [0]) + 1}]
+                _, _, historial = calcular_reserva_creditos(iniciales, simulados, fecha_hoy_chile().isoformat())
+                if any(t["reserva_despues"] < 0 for t in historial):
+                    return Response("El pago retroactivo contradice retiros de reserva ya registrados. Revisa la fecha o concilia la reserva antes de guardarlo.", status=409)
+            cursor.execute("INSERT INTO traspasos_cuenta (fecha, origen, destino, monto, descripcion, operacion, factura_cmr) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (operacion) DO NOTHING", (fecha, origen, destino, int(monto), descripcion, operacion, factura_cmr))
     else:
-        iniciales, traspasos = leer_datos_cuentas()
-        if not any(t.get("operacion") == operacion for t in traspasos):
-            traspasos.append({"id": uuid.uuid4().hex, "fecha": fecha, "origen": origen, "destino": destino, "monto": int(monto), "descripcion": descripcion, "operacion": operacion})
-        escribir_datos_cuentas_local(iniciales, traspasos)
+        with LOCK_CUENTAS_LOCAL:
+            iniciales, traspasos = leer_datos_cuentas()
+            if not any(t.get("operacion") == operacion for t in traspasos):
+                traspasos.append({"id": uuid.uuid4().hex, "fecha": fecha, "origen": origen, "destino": destino, "monto": int(monto), "descripcion": descripcion, "operacion": operacion, "factura_cmr": factura_cmr})
+                if destino == "CMR":
+                    _, _, historial = calcular_reserva_creditos(iniciales, traspasos, fecha_hoy_chile().isoformat())
+                    if any(t["reserva_despues"] < 0 for t in historial):
+                        return Response("El pago retroactivo contradice retiros de reserva ya registrados. Revisa la fecha o concilia la reserva antes de guardarlo.", status=409)
+                escribir_datos_cuentas_local(iniciales, traspasos)
     return redirect(url_for("cuentas") + "#traspasos")
+
+
+@app.route("/cuentas/traspaso/<identificador>/factura", methods=["POST"])
+def asignar_factura_cmr(identificador):
+    periodo = request.form.get("factura_cmr", "")
+    if usar_base_datos():
+        if not identificador.isdecimal():
+            return Response("Traspaso no válido.", status=400)
+        asegurar_db()
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            _, traspasos = obtener_cuentas_bloqueadas(cursor)
+            item = next((t for t in traspasos if str(t["id"]) == identificador), None)
+            if not item or item["destino"] != "CMR":
+                return Response("Pago CMR no encontrado.", status=404)
+            if not periodo_cmr_valido(periodo, item["fecha"]):
+                return Response("Facturación no válida para la fecha del pago.", status=400)
+            cursor.execute("UPDATE traspasos_cuenta SET factura_cmr = %s WHERE id = %s", (periodo, int(identificador)))
+    else:
+        with LOCK_CUENTAS_LOCAL:
+            iniciales, traspasos = leer_datos_cuentas()
+            item = next((t for t in traspasos if str(t["id"]) == identificador), None)
+            if not item or item["destino"] != "CMR":
+                return Response("Pago CMR no encontrado.", status=404)
+            if not periodo_cmr_valido(periodo, item["fecha"]):
+                return Response("Facturación no válida para la fecha del pago.", status=400)
+            item["factura_cmr"] = periodo
+            escribir_datos_cuentas_local(iniciales, traspasos)
+    return redirect(url_for("cuentas") + "#cmr")
 
 
 @app.route("/cuentas/traspaso/<identificador>/eliminar", methods=["POST"])
@@ -3368,10 +3562,20 @@ def eliminar_traspaso_cuenta(identificador):
             return Response("Traspaso no válido.", status=400)
         asegurar_db()
         with conectar_db() as conexion, conexion.cursor() as cursor:
+            iniciales, traspasos = obtener_cuentas_bloqueadas(cursor)
+            restantes = [t for t in traspasos if str(t.get("id")) != identificador]
+            _, _, historial = calcular_reserva_creditos(iniciales, restantes, fecha_hoy_chile().isoformat())
+            if any(t["reserva_despues"] < 0 for t in historial):
+                return Response("No puedes eliminar este apartado: dejaría la reserva en negativo.", status=409)
             cursor.execute("DELETE FROM traspasos_cuenta WHERE id = %s", (int(identificador),))
     else:
-        iniciales, traspasos = leer_datos_cuentas()
-        escribir_datos_cuentas_local(iniciales, [t for t in traspasos if str(t.get("id")) != identificador])
+        with LOCK_CUENTAS_LOCAL:
+            iniciales, traspasos = leer_datos_cuentas()
+            restantes = [t for t in traspasos if str(t.get("id")) != identificador]
+            _, _, historial = calcular_reserva_creditos(iniciales, restantes, fecha_hoy_chile().isoformat())
+            if any(t["reserva_despues"] < 0 for t in historial):
+                return Response("No puedes eliminar este apartado: dejaría la reserva en negativo.", status=409)
+            escribir_datos_cuentas_local(iniciales, restantes)
     return redirect(url_for("cuentas") + "#traspasos")
 
 
