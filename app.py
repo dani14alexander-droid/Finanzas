@@ -3317,9 +3317,12 @@ def cuentas():
     cmr = calcular_facturaciones_cmr(iniciales, movimientos, traspasos, leer_ajustes_facturas_cmr(), hoy, reserva)
     saldos["CMR"] = cmr["deuda_total"]
     visibles = [m for m in movimientos if INICIO_CUENTAS <= m.get("fecha", "") <= hoy]
+    mp_movimientos = [m for m in visibles if m.get("cuenta") == MERCADO_PAGO]
+    mp_traspasos = [t for t in traspasos if not es_traspaso_reserva(t) and INICIO_CUENTAS <= t.get("fecha", "") <= hoy and MERCADO_PAGO in (t.get("origen"), t.get("destino"))]
     return render_template("cuentas.html", cuentas=CUENTAS, iniciales=iniciales, saldos=saldos,
                            disponible=disponible_total-max(0, reserva), disponible_total=disponible_total,
                            disponible_mp=saldos[MERCADO_PAGO]-max(0, reserva),
+                           cantidad_mp=len(mp_movimientos), cantidad_traspasos_mp=len(mp_traspasos),
                            reserva=reserva, reserva_inicializada=reserva_inicializada,
                            historial_reserva=historial_reserva, cmr=cmr,
                            pendientes=pendientes, movimientos=reversed(visibles),
@@ -3513,47 +3516,89 @@ def guardar_saldo_inicial_cuenta():
     return redirect(url_for("cuentas"))
 
 
-@app.route("/cuentas/asignar/<int:movimiento_id>", methods=["POST"])
-@invalida_lecturas
-def asignar_cuenta(movimiento_id):
+def guardar_asignaciones_cuentas(cambios):
+    """Validate the complete batch before updating any row."""
     movimientos = leer_movimientos()
-    if not 0 <= movimiento_id < len(movimientos):
-        return Response("Movimiento no encontrado.", status=404)
-    item = movimientos[movimiento_id]
-    if request.form.get("huella") != huella_cuenta_movimiento(item):
-        return Response("El movimiento cambió; recarga la página y vuelve a intentarlo.", status=409)
-    try:
-        cuenta = cuenta_formulario()
-    except ValueError:
-        return Response("Cuenta no válida.", status=400)
+    if not isinstance(cambios, list) or not cambios or len(cambios) > len(movimientos):
+        return Response("No hay cambios válidos para guardar.", status=400)
+    vistos = set()
+    filas_cambio = []
+    for cambio in cambios:
+        if not isinstance(cambio, dict):
+            return Response("Cambio no válido.", status=400)
+        identificador = cambio.get("id")
+        cuenta = cambio.get("cuenta")
+        if type(identificador) is not int or not 0 <= identificador < len(movimientos) or identificador in vistos:
+            return Response("Movimiento no válido o repetido.", status=400)
+        if cuenta not in ("", "No aplica", *CUENTAS):
+            return Response("Cuenta no válida.", status=400)
+        vistos.add(identificador)
+        item = movimientos[identificador]
+        if cambio.get("huella") != huella_cuenta_movimiento(item):
+            return Response("Un movimiento cambió. No se guardó ningún cambio; recarga y vuelve a intentarlo.", status=409)
+        if cuenta != item.get("cuenta", ""):
+            filas_cambio.append((identificador, cuenta, item))
+    if not filas_cambio:
+        return None
+    filas_cambio.sort(key=lambda x: x[0])
     if usar_base_datos():
         asegurar_db()
         with conectar_db() as conexion, conexion.cursor() as cursor:
             columnas = ", ".join(COLUMNAS)
-            cursor.execute(f"SELECT id, {columnas} FROM movimientos WHERE id = (SELECT id FROM movimientos ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE", (movimiento_id,))
-            fila = cursor.fetchone()
-            # Los préstamos pueden tener un tipo derivado para mostrarse; los
-            # demás campos siguen identificando inequívocamente el registro.
-            campos = [c for c in COLUMNAS if c not in ("tipo", "categoria")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else COLUMNAS
-            if not fila or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
-                return Response("El movimiento cambió; recarga la página.", status=409)
-            cursor.execute("UPDATE movimientos SET cuenta = %s, periodo_cmr = %s WHERE id = %s", (cuenta, item.get("periodo_cmr", "") if cuenta == "CMR" else "", fila["id"]))
+            actualizaciones = []
+            for identificador, cuenta, item in filas_cambio:
+                cursor.execute(f"SELECT id, {columnas} FROM movimientos WHERE id = (SELECT id FROM movimientos ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE", (identificador,))
+                fila = cursor.fetchone()
+                campos = [c for c in COLUMNAS if c not in ("tipo", "categoria")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else COLUMNAS
+                if not fila or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
+                    return Response("Un movimiento cambió. No se guardó ningún cambio; recarga la página.", status=409)
+                actualizaciones.append((cuenta, item.get("periodo_cmr", "") if cuenta == "CMR" else "", fila["id"]))
+            cursor.executemany("UPDATE movimientos SET cuenta = %s, periodo_cmr = %s WHERE id = %s", actualizaciones)
     else:
-        # Conservar los tipos originales del CSV, incluso para préstamos cuya
-        # clasificación visible se calcula al leerlos.
-        asegurar_csv()
-        with CSV_PATH.open(newline="", encoding="utf-8") as archivo:
-            filas = list(csv.DictReader(archivo))
-        if movimiento_id >= len(filas):
-            return Response("El movimiento cambió; recarga la página.", status=409)
-        filas[movimiento_id]["cuenta"] = cuenta
-        if cuenta != "CMR":
-            filas[movimiento_id]["periodo_cmr"] = ""
-        with CSV_PATH.open("w", newline="", encoding="utf-8") as archivo:
-            escritor = csv.DictWriter(archivo, fieldnames=COLUMNAS)
-            escritor.writeheader()
-            escritor.writerows(filas)
-    return redirect(url_for("cuentas") + "#movimientos")
+        with LOCK_CUENTAS_LOCAL:
+            asegurar_csv()
+            with CSV_PATH.open(newline="", encoding="utf-8") as archivo:
+                filas = list(csv.DictReader(archivo))
+            for identificador, cuenta, item in filas_cambio:
+                if identificador >= len(filas):
+                    return Response("Un movimiento cambió. No se guardó ningún cambio.", status=409)
+                fila = filas[identificador]
+                campos = [c for c in COLUMNAS if c not in ("tipo", "categoria", "monto")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else [c for c in COLUMNAS if c != "monto"]
+                if float(fila.get("monto") or 0) != float(item.get("monto") or 0) or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
+                    return Response("Un movimiento cambió. No se guardó ningún cambio.", status=409)
+            for identificador, cuenta, item in filas_cambio:
+                filas[identificador]["cuenta"] = cuenta
+                if cuenta != "CMR":
+                    filas[identificador]["periodo_cmr"] = ""
+            temporal = CSV_PATH.with_name("asignar-" + uuid.uuid4().hex + ".tmp")
+            with temporal.open("w", newline="", encoding="utf-8") as archivo:
+                escritor = csv.DictWriter(archivo, fieldnames=COLUMNAS)
+                escritor.writeheader()
+                escritor.writerows(filas)
+            temporal.replace(CSV_PATH)
+    return None
+
+
+@app.route("/cuentas/asignar/<int:movimiento_id>", methods=["POST"])
+@invalida_lecturas
+def asignar_cuenta(movimiento_id):
+    try:
+        cuenta = cuenta_formulario()
+    except ValueError:
+        return Response("Cuenta no válida.", status=400)
+    error = guardar_asignaciones_cuentas([{"id": movimiento_id, "cuenta": cuenta, "huella": request.form.get("huella")}])
+    return error if error is not None else redirect(url_for("cuentas") + "#movimientos")
+
+
+@app.route("/cuentas/asignar-lote", methods=["POST"])
+@invalida_lecturas
+def asignar_cuentas_lote():
+    try:
+        cambios = json.loads(request.form.get("cambios", ""))
+    except (ValueError, TypeError):
+        return Response("Cambios no válidos.", status=400)
+    error = guardar_asignaciones_cuentas(cambios)
+    return error if error is not None else redirect(url_for("cuentas", q=request.form.get("q", "")[:200], filtro=request.form.get("filtro", "todas"), guardados="1") + "#movimientos")
 
 
 @app.route("/cuentas/traspaso", methods=["POST"])
