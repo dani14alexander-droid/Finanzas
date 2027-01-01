@@ -102,7 +102,7 @@ LOCK_CUENTAS_LOCAL = Lock()
 COLUMNAS = [
     "fecha", "tipo", "categoria", "descripcion", "monto", "ticket_deuda",
     "origen_deuda", "periodo_forzado", "ticket_movimiento", "ticket_fijo", "grupo_segmentacion",
-    "ticket_gasto_devuelto", "desglose_categorias", "cuenta",
+    "ticket_gasto_devuelto", "desglose_categorias", "cuenta", "periodo_cmr",
 ]
 AUTOMATIZACION_COLUMNAS = [
     "tipo",
@@ -382,6 +382,7 @@ def asegurar_db():
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS ticket_gasto_devuelto TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS desglose_categorias TEXT NOT NULL DEFAULT ''")
             cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS cuenta TEXT NOT NULL DEFAULT ''")
+            cursor.execute("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS periodo_cmr TEXT NOT NULL DEFAULT ''")
             cursor.execute("CREATE TABLE IF NOT EXISTS saldos_iniciales_cuenta (cuenta TEXT PRIMARY KEY, saldo DOUBLE PRECISION NOT NULL DEFAULT 0)")
             cursor.execute("CREATE TABLE IF NOT EXISTS traspasos_cuenta (id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL, origen TEXT NOT NULL, destino TEXT NOT NULL, monto DOUBLE PRECISION NOT NULL CHECK (monto > 0), descripcion TEXT NOT NULL DEFAULT '', operacion TEXT NOT NULL UNIQUE)")
             cursor.execute("ALTER TABLE traspasos_cuenta ADD COLUMN IF NOT EXISTS factura_cmr TEXT NOT NULL DEFAULT ''")
@@ -541,7 +542,7 @@ def leer_movimientos():
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute(
-                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta FROM movimientos ORDER BY id"
+                    "SELECT fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta, periodo_cmr FROM movimientos ORDER BY id"
                 )
                 movimientos = []
                 for indice, fila in enumerate(cursor.fetchall()):
@@ -614,8 +615,8 @@ def escribir_movimientos(movimientos):
                 cursor.execute("TRUNCATE movimientos RESTART IDENTITY")
                 cursor.executemany(
                     """
-                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta, periodo_cmr)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -650,8 +651,8 @@ def escribir_movimientos(movimientos):
 def insertar_movimiento_db(cursor, movimiento):
     cursor.execute(
         """
-        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO movimientos (fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta, periodo_cmr)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             movimiento.get("fecha", ""),
@@ -668,6 +669,7 @@ def insertar_movimiento_db(cursor, movimiento):
             movimiento.get("ticket_gasto_devuelto", ""),
             movimiento.get("desglose_categorias", ""),
             movimiento.get("cuenta", ""),
+            movimiento.get("periodo_cmr", ""),
         ),
     )
 
@@ -2462,7 +2464,7 @@ def guardar_cambio_registro_fijo(movimientos, automatizaciones, movimiento_id, a
         with conectar_db() as conexion:
             with conexion.cursor() as cursor:
                 cursor.execute("LOCK TABLE movimientos, automatizaciones IN EXCLUSIVE MODE")
-                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
+                cursor.execute("SELECT id, fecha, tipo, categoria, descripcion, monto, ticket_deuda, origen_deuda, periodo_forzado, ticket_movimiento, ticket_fijo, grupo_segmentacion, ticket_gasto_devuelto, desglose_categorias, cuenta, periodo_cmr FROM movimientos ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (movimiento_id,))
                 fila_mov = cursor.fetchone()
                 cursor.execute("SELECT id, tipo, categoria, descripcion, monto, ticket_fijo, segmentacion, cuenta FROM automatizaciones ORDER BY id LIMIT 1 OFFSET %s FOR UPDATE", (automatizacion_id,))
                 fila_fijo = cursor.fetchone()
@@ -3266,7 +3268,7 @@ def escribir_datos_cuentas_local(iniciales, traspasos):
 
 
 def huella_cuenta_movimiento(item):
-    campos = ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_movimiento", "cuenta")
+    campos = ("fecha", "tipo", "categoria", "descripcion", "monto", "ticket_movimiento", "cuenta", "periodo_cmr")
     return hashlib.sha256(json.dumps([item.get(c, "") for c in campos], ensure_ascii=False).encode()).hexdigest()
 
 
@@ -3307,6 +3309,55 @@ def cuentas():
                            traspasos=[t for t in traspasos if not es_traspaso_reserva(t)], inicio=INICIO_CUENTAS,
                            hoy=hoy, operacion=uuid.uuid4().hex, operacion_reserva=uuid.uuid4().hex,
                            huella_cuenta_movimiento=huella_cuenta_movimiento)
+
+
+@app.route("/cuentas/cmr/movimiento/<int:movimiento_id>", methods=["POST"])
+@invalida_lecturas
+def asignar_periodo_movimiento_cmr(movimiento_id):
+    """Reclasifica únicamente el corte CMR de un movimiento, nunca su fecha."""
+    movimientos = leer_movimientos()
+    hoy = fecha_hoy_chile().isoformat()
+    if not 0 <= movimiento_id < len(movimientos):
+        return Response("Movimiento no encontrado.", status=404)
+    item = movimientos[movimiento_id]
+    if request.form.get("huella") != huella_cuenta_movimiento(item):
+        return Response("El movimiento cambió; recarga la página.", status=409)
+    if (item.get("cuenta") != "CMR" or not INICIO_CUENTAS <= item.get("fecha", "") <= hoy
+            or item.get("tipo") not in ("Gasto", "Ahorro", "Cuenta por cobrar", "Ingreso", "Restitución")):
+        return Response("Solo se pueden reasignar movimientos CMR registrados.", status=400)
+    periodo = request.form.get("periodo", "")
+    # El valor vacío vuelve a usar la fecha efectiva del cargo.
+    if periodo and not periodo_cmr_valido(periodo, hoy):
+        return Response("Facturación no válida.", status=400)
+    if usar_base_datos():
+        asegurar_db()
+        columnas = ", ".join(COLUMNAS)
+        with conectar_db() as conexion, conexion.cursor() as cursor:
+            cursor.execute(f"SELECT id, {columnas} FROM movimientos WHERE id = (SELECT id FROM movimientos ORDER BY id LIMIT 1 OFFSET %s) FOR UPDATE", (movimiento_id,))
+            fila = cursor.fetchone()
+            campos = [c for c in COLUMNAS if c not in ("tipo", "categoria")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else COLUMNAS
+            if not fila or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
+                return Response("El movimiento cambió; recarga la página.", status=409)
+            cursor.execute("UPDATE movimientos SET periodo_cmr = %s WHERE id = %s", (periodo, fila["id"]))
+    else:
+        with LOCK_CUENTAS_LOCAL:
+            asegurar_csv()
+            with CSV_PATH.open(newline="", encoding="utf-8") as archivo:
+                filas = list(csv.DictReader(archivo))
+            if movimiento_id >= len(filas):
+                return Response("El movimiento cambió; recarga la página.", status=409)
+            original = filas[movimiento_id]
+            campos = [c for c in COLUMNAS if c not in ("tipo", "categoria", "monto")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else [c for c in COLUMNAS if c != "monto"]
+            if float(original.get("monto") or 0) != float(item.get("monto") or 0) or any((original.get(c) or "") != (item.get(c) or "") for c in campos):
+                return Response("El movimiento cambió; recarga la página.", status=409)
+            original["periodo_cmr"] = periodo
+            temporal = CSV_PATH.with_name("cmr-periodo-" + uuid.uuid4().hex + ".tmp")
+            with temporal.open("w", newline="", encoding="utf-8") as archivo:
+                escritor = csv.DictWriter(archivo, fieldnames=COLUMNAS)
+                escritor.writeheader()
+                escritor.writerows(filas)
+            temporal.replace(CSV_PATH)
+    return redirect(url_for("cuentas") + "#cmr")
 
 
 @app.route("/cuentas/cmr/ajuste", methods=["POST"])
@@ -3469,7 +3520,7 @@ def asignar_cuenta(movimiento_id):
             campos = [c for c in COLUMNAS if c not in ("tipo", "categoria")] if item.get("tipo") in {"Cuenta por cobrar", "Restitución"} else COLUMNAS
             if not fila or any((fila.get(c) or "") != (item.get(c) or "") for c in campos):
                 return Response("El movimiento cambió; recarga la página.", status=409)
-            cursor.execute("UPDATE movimientos SET cuenta = %s WHERE id = %s", (cuenta, fila["id"]))
+            cursor.execute("UPDATE movimientos SET cuenta = %s, periodo_cmr = %s WHERE id = %s", (cuenta, item.get("periodo_cmr", "") if cuenta == "CMR" else "", fila["id"]))
     else:
         # Conservar los tipos originales del CSV, incluso para préstamos cuya
         # clasificación visible se calcula al leerlos.
@@ -3479,6 +3530,8 @@ def asignar_cuenta(movimiento_id):
         if movimiento_id >= len(filas):
             return Response("El movimiento cambió; recarga la página.", status=409)
         filas[movimiento_id]["cuenta"] = cuenta
+        if cuenta != "CMR":
+            filas[movimiento_id]["periodo_cmr"] = ""
         with CSV_PATH.open("w", newline="", encoding="utf-8") as archivo:
             escritor = csv.DictWriter(archivo, fieldnames=COLUMNAS)
             escritor.writeheader()
@@ -4045,7 +4098,10 @@ def editar(movimiento_id):
             "grupo_segmentacion": movimiento.get("grupo_segmentacion", ""),
             "ticket_gasto_devuelto": movimiento.get("ticket_gasto_devuelto", ""),
             "cuenta": cuenta_formulario(movimiento.get("cuenta", "")),
+            "periodo_cmr": movimiento.get("periodo_cmr", ""),
         }
+        if movimientos[movimiento_id]["cuenta"] != "CMR":
+            movimientos[movimiento_id]["periodo_cmr"] = ""
         actualizado = movimientos[movimiento_id]
         try:
             guardar_desglose_formulario(actualizado)
