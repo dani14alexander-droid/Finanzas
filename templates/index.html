@@ -31,9 +31,10 @@
       <section class="finance-metrics" aria-label="Indicadores del ciclo">
         <article class="metric-card metric-balance">
           <span class="metric-icon metric-icon-balance">{{ icon('wallet') }}</span>
-          <span>Disponible este ciclo</span>
-          <strong class="{{ 'positive' if disponible >= 0 else 'negative' }}">{{ disponible|moneda }}</strong>
-          <small>Incluye gastos, ahorros y movimientos de préstamos</small>
+          <span>Disponible líquido actual</span>
+          <strong class="{{ 'positive' if liquidez.saldo >= 0 else 'negative' }}">{{ liquidez.saldo|moneda }}</strong>
+          <small>Cuentas libres sin reserva Créditos ni deuda CMR. {% if liquidez.parcial %}Cifra parcial: revisa Cuentas.{% endif %}</small>
+          <small>Remanente presupuestario: <b>{{ disponible|moneda }}</b></small>
         </article>
         <article class="metric-card">
           <span class="metric-icon metric-icon-income">{{ icon('income') }}</span>
@@ -57,7 +58,7 @@
         <article class="metric-card metric-weekly">
           <span class="metric-icon metric-icon-weekly">{{ icon('target') }}</span>
           <span>Referencia semanal</span><strong class="{{ 'positive' if cuota_semanal >= 0 else 'negative' }}">{{ cuota_semanal|moneda }}</strong>
-          <small>Disponible dividido por semanas restantes</small>
+          <small>Remanente presupuestario dividido por semanas restantes</small>
         </article>
         <article class="metric-card">
           <span class="metric-icon metric-icon-balance">{{ icon('card') }}</span>

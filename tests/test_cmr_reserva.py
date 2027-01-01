@@ -131,6 +131,24 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertEqual(self.client.post("/cuentas/conciliar-mp",data=dict(datos,fecha="2027-01-02")).status_code,400)
         self.assertIn("Saldo real informado",self.client.get("/cuentas").get_data(as_text=True))
 
+    def test_panel_resumen_y_cuentas_misma_liquidez(self):
+        for fecha, monto, categoria in [("2026-11-27", 1150694, "Sueldo"), ("2026-12-29", 1000083, "Sueldo")]:
+            finanzas.guardar_movimiento({"fecha":fecha,"tipo":"Ingreso","categoria":categoria,"descripcion":categoria,"monto":monto,"cuenta":"Mercado Pago"})
+        finanzas.guardar_movimiento({"fecha":"2026-12-20","tipo":"Gasto","categoria":"Alimento","descripcion":"Compra","monto":544143,"cuenta":"CMR"})
+        finanzas.guardar_movimiento({"fecha":"2026-12-20","tipo":"Ingreso","categoria":"Otros","descripcion":"Efectivo","monto":2000,"cuenta":"Efectivo"})
+        self.assertEqual(self.post_reserva("saldo",544519).status_code,302)
+        self.assertEqual(self.client.post("/cuentas/conciliar-mp",data={"fecha":"2027-01-01","saldo":"880150","operacion":uuid.uuid4().hex}).status_code,302)
+        self.assertEqual(finanzas.liquidez_actual_cuentas()["saldo"],337631)
+        for ruta in ["/", "/resumen", "/cuentas"]:
+            html=self.client.get(ruta).get_data(as_text=True)
+            self.assertIn("$337.631",html,ruta)
+        hist=self.client.get("/resumen?ciclo=2026-11-27").get_data(as_text=True)
+        self.assertIn("Remanente presupuestario del ciclo", hist)
+        self.assertNotIn("Disponible líquido actual",hist)
+        self.assertNotIn("$337.631",hist)
+        actual=self.client.get("/resumen").get_data(as_text=True)
+        self.assertIn("Remanente presupuestario",actual)
+
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
             "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
