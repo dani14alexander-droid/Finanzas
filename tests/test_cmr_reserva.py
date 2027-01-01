@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 import uuid
@@ -67,6 +68,38 @@ class CmrRoutesTest(unittest.TestCase):
                 stack.enter_context(patch.object(finanzas, key, root / value.name))
         stack.enter_context(patch.object(finanzas, "DATA_DIR", root))
         self.client = finanzas.app.test_client()
+
+    def test_asignaciones_lote_atomico(self):
+        for nombre, cuenta in [("Uno", ""), ("Dos", "CMR"), ("Tres", "Efectivo")]:
+            finanzas.guardar_movimiento({"fecha": "2026-12-20", "tipo": "Gasto", "categoria": "Alimento",
+                "descripcion": nombre, "monto": 1234, "cuenta": cuenta,
+                "periodo_cmr": "2026-11-15" if cuenta == "CMR" else ""})
+        antes = finanzas.leer_movimientos()
+        cambios = [{"id": i, "cuenta": destino, "huella": finanzas.huella_cuenta_movimiento(antes[i])}
+                   for i, destino in [(0, "CMR"), (1, "Mercado Pago")]]
+        def enviar(cambios):
+            return self.client.post("/cuentas/asignar-lote", data={"cambios":json.dumps(cambios), "q":"Uno", "filtro":""})
+        self.assertEqual(enviar([cambios[0], dict(cambios[1], huella="obsoleta")]).status_code, 409)
+        self.assertEqual(finanzas.leer_movimientos(), antes)
+        self.assertEqual(enviar([cambios[0], dict(cambios[1], cuenta="Inválida")]).status_code, 400)
+        self.assertEqual(finanzas.leer_movimientos(), antes)
+        self.assertEqual(enviar([cambios[0], cambios[0]]).status_code, 400)
+        self.assertEqual(finanzas.leer_movimientos(), antes)
+        respuesta = enviar(cambios)
+        self.assertEqual(respuesta.status_code, 302)
+        self.assertIn("q=Uno", respuesta.location)
+        despues = finanzas.leer_movimientos()
+        self.assertEqual([m["cuenta"] for m in despues], ["CMR", "Mercado Pago", "Efectivo"])
+        self.assertEqual(despues[1]["periodo_cmr"], "")
+        self.assertEqual(despues[2], antes[2])
+        for original, nuevo in zip(antes, despues):
+            for campo in ("fecha", "monto", "descripcion", "categoria", "ticket_movimiento"):
+                self.assertEqual(original[campo], nuevo[campo])
+        self.assertEqual(enviar(cambios).status_code, 409)
+        html = self.client.get("/cuentas").get_data(as_text=True)
+        self.assertIn("Guardar cambios", html)
+        self.assertIn("Sin cambios pendientes", html)
+        self.assertIn("data-id=", html)
 
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
