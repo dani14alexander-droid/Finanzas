@@ -193,6 +193,34 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertIn("21265;Pendiente;CMR",csv)
         self.assertIn("100;Pendiente;Pendiente",csv)
 
+    def test_compra_compartida_aporte_efectivo_sin_doble_presupuesto(self):
+        finanzas.guardar_movimiento({"fecha":"2026-12-29","tipo":"Ingreso","categoria":"Sueldo","descripcion":"Sueldo","monto":1000000,"cuenta":"Mercado Pago"})
+        finanzas.guardar_movimiento({"fecha":"2026-12-31","tipo":"Gasto","categoria":"Alimento","descripcion":"Pan","monto":720,"cuenta":"Mercado Pago"})
+        iniciales={"Mercado Pago":0,"CMR":0}
+        transferencias=[{"id":"pan-viejo","fecha":"2026-12-31","origen":"Mercado Pago","destino":"Efectivo","monto":2000}]
+        finanzas.escribir_datos_cuentas_local(iniciales,transferencias)
+        saldo_original=calcular_saldos_cuentas(iniciales,finanzas.leer_movimientos(),transferencias,"2027-01-01")[0]
+        presupuesto_original=finanzas.calcular_dashboard()["disponible"]
+        self.assertEqual(self.client.post("/editar/1",data={"fecha":"2026-12-31","tipo":"Gasto","categoria":"Alimento","descripcion":"15 panes","monto":"2720","cuenta":"Mercado Pago"}).status_code,302)
+        self.assertEqual(self.client.post("/deudas",data={"fecha":"2026-12-31","tipo":"Me deben","persona":"Papás","categoria":"Compra compartida","descripcion":"Aporte para 15 panes","monto":"2000","gasto_ya_registrado":"1","gasto_asociado_id":"1"}).status_code,302)
+        pago={"fecha_pago":"2026-12-31","monto_pago":"2000","cuenta_abono":"Efectivo"}
+        self.assertEqual(self.client.post("/deudas/pagar/0",data=pago).status_code,302)
+        self.assertEqual(self.client.post("/deudas/pagar/0",data=pago).status_code,302)
+        self.assertEqual(self.client.post("/cuentas/traspaso/pan-viejo/eliminar").status_code,302)
+        actuales=finanzas.leer_movimientos()
+        self.assertEqual(len(actuales),3)
+        gastos=[m for m in actuales if m["tipo"]=="Gasto"]
+        self.assertEqual(gastos[0]["monto"],2720)
+        aporte=next(m for m in actuales if m["origen_deuda"]=="aporte_cuenta")
+        self.assertEqual((aporte["monto"],aporte["cuenta"]),(2000,"Efectivo"))
+        self.assertEqual(finanzas.flujo_cuentas_por_cobrar(actuales),0)
+        self.assertEqual(finanzas.calcular_dashboard()["disponible"],presupuesto_original)
+        self.assertEqual(finanzas.saldo_cuentas_por_cobrar(finanzas.leer_deudas()),0)
+        self.assertEqual(finanzas.leer_deudas()[0]["categoria"],"Compra compartida")
+        i,t=finanzas.leer_datos_cuentas()
+        self.assertEqual(calcular_saldos_cuentas(i,actuales,t,"2027-01-01")[0],saldo_original)
+        self.assertIn("Recibido en Efectivo",self.client.get("/editar/1").get_data(as_text=True))
+
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
             "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
