@@ -72,7 +72,7 @@
             Cuenta o medio de pago
             {% set cuenta_actual = movimiento.cuenta if movimiento else '' %}
             <select name="cuenta">
-              <option value="" {{ 'selected' if not cuenta_actual else '' }}>Pendiente de asignar</option>
+              <option value="" {{ 'selected' if not cuenta_actual else '' }}>{{ "Predeterminada (Sueldo: Mercado Pago)" if not movimiento and (tipo == "Ingreso" or not tipo) else "Pendiente de asignar" }}</option>
               <option value="No aplica" {{ 'selected' if cuenta_actual == 'No aplica' else '' }}>No aplica</option>
               {% for cuenta in cuentas_disponibles %}
                 <option value="{{ cuenta }}" {{ 'selected' if cuenta_actual == cuenta else '' }}>{{ cuenta }}</option>
@@ -247,6 +247,14 @@
             <label>
               Monto
               <input type="number" name="monto" min="0" step="1" inputmode="numeric" placeholder="Monto" required>
+            </label>
+            <label>
+              Cuenta de sueldo
+              <select name="cuenta">
+                {% for cuenta in cuentas_disponibles %}
+                  <option value="{{ cuenta }}" {{ 'selected' if cuenta == 'Mercado Pago' else '' }}>{{ cuenta }}</option>
+                {% endfor %}
+              </select>
             </label>
             <button type="submit">Guardar sueldo</button>
             <span>Fecha: {{ sueldo_fecha|fecha_corta }}</span>

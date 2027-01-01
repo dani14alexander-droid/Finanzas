@@ -1931,6 +1931,7 @@ def asegurar_sueldo_automatico(hoy=None):
             "categoria": "Sueldo",
             "descripcion": "Sueldo",
             "monto": sueldo_anterior[1]["monto"],
+            "cuenta": "Mercado Pago",
         }
     )
     return True
@@ -3236,6 +3237,22 @@ def calcular_planificacion():
     }
 
 
+def preparar_sueldo_nuevo(movimiento):
+    """Only new salaries inherit Mercado Pago; explicit accounts and history stay intact."""
+    if not es_sueldo(movimiento):
+        return
+    fecha = fecha_movimiento(movimiento["fecha"])
+    if not fecha:
+        raise ValueError("Fecha de sueldo no válida.")
+    if any(es_sueldo(item)
+           and (registrada := fecha_movimiento(item.get("fecha", "")))
+           and (registrada.year, registrada.month) == (fecha.year, fecha.month)
+           for item in leer_movimientos()):
+        raise ValueError("Ya existe un sueldo registrado para ese mes. Edita el movimiento existente.")
+    if not movimiento.get("cuenta"):
+        movimiento["cuenta"] = "Mercado Pago"
+
+
 def cuenta_formulario(actual=""):
     cuenta = request.form.get("cuenta", actual).strip()
     if cuenta not in ("", "No aplica", *CUENTAS):
@@ -3857,6 +3874,7 @@ def agregar():
             "cuenta": cuenta_formulario(),
         }
         try:
+            preparar_sueldo_nuevo(movimiento)
             guardar_desglose_formulario(movimiento)
         except ValueError as error:
             return Response(str(error), status=400)
@@ -3894,6 +3912,7 @@ def agregar_por_tipo(tipo):
             "cuenta": cuenta_formulario(),
         }
         try:
+            preparar_sueldo_nuevo(movimiento)
             guardar_desglose_formulario(movimiento)
         except ValueError as error:
             return Response(str(error), status=400)
@@ -3917,15 +3936,19 @@ def agregar_por_tipo(tipo):
 
 @app.route("/agregar/sueldo", methods=["POST"])
 def agregar_sueldo():
-    guardar_movimiento(
-        {
-            "fecha": penultimo_dia_habil_mes(),
-            "tipo": "Ingreso",
-            "categoria": "Sueldo",
-            "descripcion": "Sueldo",
-            "monto": float(request.form.get("monto", 0) or 0),
-        }
-    )
+    movimiento = {
+        "fecha": penultimo_dia_habil_mes(),
+        "tipo": "Ingreso",
+        "categoria": "Sueldo",
+        "descripcion": "Sueldo",
+        "monto": float(request.form.get("monto", 0) or 0),
+        "cuenta": cuenta_formulario(),
+    }
+    try:
+        preparar_sueldo_nuevo(movimiento)
+    except ValueError as error:
+        return Response(str(error), status=400)
+    guardar_movimiento(movimiento)
     return redirect(url_for("index"))
 
 
