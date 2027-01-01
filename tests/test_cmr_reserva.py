@@ -104,6 +104,33 @@ class CmrRoutesTest(unittest.TestCase):
         self.assertIn("· 1 movimientos</summary>", html)
         self.assertIn("cantidad-resultados", html)
 
+    def test_conciliar_mercado_pago_conserva_historial_y_presupuesto(self):
+        finanzas.guardar_movimiento({"fecha":"2026-12-29", "tipo":"Ingreso","categoria":"Sueldo","descripcion":"Sueldo","monto":1000083,"cuenta":"Mercado Pago"})
+        iniciales_antes, traspasos_antes = finanzas.leer_datos_cuentas()
+        movimientos_antes = finanzas.leer_movimientos()
+        operacion = uuid.uuid4().hex
+        datos = {"fecha":"2027-01-01","saldo":"880150","nota":"Saldo real informado","operacion":operacion}
+        self.assertEqual(self.client.post("/cuentas/conciliar-mp",data=datos).status_code,302)
+        self.assertEqual(self.client.post("/cuentas/conciliar-mp",data=datos).status_code,302)
+        conciliaciones = finanzas.leer_conciliaciones_mp()
+        self.assertEqual(len(conciliaciones),1)
+        self.assertEqual(conciliaciones[0]["calculado"],1000083)
+        self.assertEqual(finanzas.leer_movimientos(), movimientos_antes)
+        self.assertEqual(finanzas.leer_datos_cuentas(), (iniciales_antes, traspasos_antes))
+        saldos, disponible, _, vigente, ajuste = finanzas.saldo_mp_conciliado({}, movimientos_antes, [], "2027-01-01", conciliaciones)
+        self.assertEqual(saldos["Mercado Pago"],880150)
+        self.assertEqual(ajuste,-119933)
+        # Corrections before the cut don't duplicate the historical difference.
+        mov = movimientos_antes + [{"fecha":"2026-12-31","tipo":"Gasto","monto":1000,"cuenta":"Mercado Pago"}]
+        saldos, _, _, _, ajuste = finanzas.saldo_mp_conciliado({},mov,[],"2027-01-02",conciliaciones)
+        self.assertEqual(saldos["Mercado Pago"],880150)
+        self.assertEqual(ajuste,-118933)
+        mov.append({"fecha":"2027-01-02","tipo":"Gasto","monto":2200,"cuenta":"Mercado Pago"})
+        saldos, _, _, _, _ = finanzas.saldo_mp_conciliado({},mov,[],"2027-01-02",conciliaciones)
+        self.assertEqual(saldos["Mercado Pago"],877950)
+        self.assertEqual(self.client.post("/cuentas/conciliar-mp",data=dict(datos,fecha="2027-01-02")).status_code,400)
+        self.assertIn("Saldo real informado",self.client.get("/cuentas").get_data(as_text=True))
+
     def post_reserva(self, modo, monto, operacion=None):
         return self.client.post("/cuentas/reserva-creditos", data={
             "modo": modo, "monto": str(monto), "operacion": operacion or uuid.uuid4().hex,
