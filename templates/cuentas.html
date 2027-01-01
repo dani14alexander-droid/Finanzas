@@ -47,6 +47,21 @@
     {% if not reserva_inicializada %}<p class="filter-error">Falta ingresar el saldo real de Créditos; el disponible aún no descuenta esa reserva.</p>{% endif %}
   </section>
 
+  <section class="panel section-gap" id="conciliar-mp">
+    <h2>Conciliar saldo Mercado Pago</h2>
+    <p>Registra el saldo total real (dinero libre más Créditos) a cierre de una fecha. No altera gastos, sueldos, saldo inicial ni pagos de tarjeta. Los movimientos corregidos hasta esa fecha no se cuentan de nuevo; los movimientos posteriores sí. Si agregas operaciones del mismo día después del corte, actualiza el saldo real al cerrar el día.</p>
+    {% if conciliacion_mp %}<p>Último saldo confirmado: <b>{{ conciliacion_mp.saldo|moneda }}</b> al {{ conciliacion_mp.fecha|fecha_corta }}. Diferencia de conciliación vigente: <b>{{ diferencia_mp|moneda }}</b>.</p>{% endif %}
+    <form action="{{ url_for('conciliar_saldo_mp') }}" method="post" class="form">
+      <input type="hidden" name="operacion" value="{{ operacion_mp }}">
+      <label>Fecha de corte<input type="date" name="fecha" min="{{ inicio }}" max="{{ hoy }}" value="{{ hoy }}" required></label>
+      <label>Saldo total real Mercado Pago<input name="saldo" type="number" min="0" step="1" required></label>
+      <label>Nota de conciliación<input name="nota" maxlength="500" placeholder="Motivo (opcional)"></label>
+      <button type="submit">Conciliar Mercado Pago</button>
+    </form>
+    {% if conciliaciones_mp %}<details><summary>Historial de conciliaciones Mercado Pago</summary><ul>
+      {% for c in conciliaciones_mp %}<li>{{ c.fecha|fecha_corta }} · Saldo confirmado {{ c.saldo|moneda }} · Calculado al registrar {{ c.calculado|moneda }} · {{ c.nota }}</li>{% endfor %}
+    </ul></details>{% endif %}
+  </section>
   <section class="panel section-gap" id="reserva-creditos">
     <p class="eyebrow">MERCADO PAGO</p><h2>Reserva Créditos</h2>
     <section class="stats stats-wide">
