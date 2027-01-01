@@ -1,0 +1,10 @@
+.paginacion{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;padding:.8rem .15rem;color:inherit;border-top:1px solid rgba(126,137,153,.25);margin-top:.35rem}
+.paginacion[hidden]{display:none}
+.pagina-rango,.pagina-numero{font-size:.9rem;font-weight:600;font-variant-numeric:tabular-nums}
+.pagina-controls{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
+.pagina-controls label{display:flex;align-items:center;gap:.35rem;font-size:.82rem;margin:0}
+.pagina-controls select{width:auto;min-width:3.1rem;padding:.4rem;font-size:.84rem}
+.pagina-controls button{padding:.44rem .65rem;font-size:.83rem;min-height:2.2rem;white-space:nowrap;border-radius:7px}
+.pagina-controls button:disabled{opacity:.45;cursor:not-allowed}
+.pagina-controls button:focus-visible,.pagina-controls select:focus-visible{outline:2px solid #498cd0;outline-offset:2px}
+@media(max-width:540px){.paginacion{gap:.45rem}.pagina-controls{width:100%;justify-content:space-between}.pagina-controls label{font-size:.75rem}.pagina-controls button{padding:.4rem .5rem}}
