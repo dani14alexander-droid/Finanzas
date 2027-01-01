@@ -31,7 +31,7 @@
     {% for cuenta in cuentas %}
     <article>
       <span>{{ 'Deuda CMR registrada' if cuenta == 'CMR' else ('Mercado Pago · total' if cuenta == 'Mercado Pago' else cuenta) }}</span><strong>{{ saldos[cuenta]|moneda }}</strong>
-      {% if cuenta == 'Mercado Pago' %}<p>Disponible sin reserva: <b>{{ disponible_mp|moneda }}</b></p>{% endif %}
+      {% if cuenta == 'Mercado Pago' %}<p>Disponible sin reserva: <b>{{ disponible_mp|moneda }}</b></p><p><b>{{ cantidad_mp }}</b> movimientos asignados · <b>{{ cantidad_traspasos_mp }}</b> traspasos o pagos aparte (sin reserva interna).</p>{% endif %}
       <form action="{{ url_for('guardar_saldo_inicial_cuenta') }}" method="post" class="form">
         <input type="hidden" name="cuenta" value="{{ cuenta }}">
         <label>Saldo inicial {{ '(deuda)' if cuenta == 'CMR' else '' }}
@@ -99,7 +99,7 @@
     </tr>{% endfor %}
     </tbody></table></div>
     {% for f in cmr.facturas|reverse %}
-      <details data-cmr-drop="{{ f.inicio }}" {% if f.inicio == cmr.actual.inicio %}open{% endif %}><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }}</summary>
+      <details data-cmr-drop="{{ f.inicio }}" {% if f.inicio == cmr.actual.inicio %}open{% endif %}><summary>Detalle y conciliación · {{ f.inicio|fecha_corta }} al {{ f.fin|fecha_corta }} · {{ f.movimientos|length }} movimientos</summary>
         <ul class="cmr-cargos">{% for m in f.movimientos %}
           <li {% if m.cmr_automatico is defined and m.id is defined %}class="cmr-cargo" draggable="true" data-cmr-cargo="{{ m.id }}" data-cmr-origen="{{ f.inicio }}"{% endif %}>
             <div><b>{{ m.fecha|fecha_corta }}</b> · {{ m.descripcion or m.categoria or 'Avance CMR' }} · <b>{{ m.importe_cmr|moneda }}</b>{% if m.cmr_manual %} <span class="cmr-badge">Reasignado · por fecha: {{ m.cmr_automatico|fecha_corta }}</span>{% endif %}</div>
@@ -163,6 +163,7 @@
     <form id="asignacion-lote" class="cuentas-lote" action="{{ url_for('asignar_cuentas_lote') }}" method="post">
       <input type="hidden" name="cambios"><input type="hidden" name="q"><input type="hidden" name="filtro">
       <span id="cantidad-cambios" role="status">Sin cambios pendientes</span>
+      <span id="cantidad-resultados" role="status"></span>
       <button type="submit" disabled>Guardar cambios</button>
     </form>
     {% if request.args.get('guardados') == '1' %}<p role="status">Cambios guardados.</p>{% endif %}
@@ -232,9 +233,12 @@
   const filtro = document.getElementById('filtrar-cuenta');
   function filtrar() {
     const texto = buscador.value.trim().toLocaleLowerCase('es');
+    let visibles = 0;
     document.querySelectorAll('[data-fila-movimiento]').forEach(fila => {
       fila.hidden = !(fila.dataset.texto.toLocaleLowerCase('es').includes(texto) && (filtro.value === 'todas' || fila.dataset.cuenta === filtro.value));
+      if (!fila.hidden) visibles += 1;
     });
+    document.getElementById('cantidad-resultados').textContent = visibles + (visibles === 1 ? ' movimiento visible' : ' movimientos visibles');
   }
   const formularioLote = document.getElementById('asignacion-lote');
   const filasAsignacion = Array.from(document.querySelectorAll('[data-fila-movimiento]'));
